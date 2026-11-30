@@ -5,6 +5,9 @@
   "type": "module",
   "description": "Browser-only Arduino simulator: real AVR firmware compiled and emulated client-side.",
   "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
