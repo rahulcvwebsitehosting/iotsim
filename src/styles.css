@@ -55,6 +55,7 @@ a {
   flex-direction: column;
   height: 100vh;
   min-height: 0;
+  overflow-x: auto;
   background:
     radial-gradient(1200px 500px at 30% 0%, #0b1a2e 0%, transparent 60%),
     var(--bg);
@@ -1101,4 +1102,12 @@ a {
   .project-name {
     width: 120px;
   }
+}
+
+/* Below the desktop breakpoint the app keeps a usable minimum width and
+   scrolls horizontally rather than crushing the canvas and editor. */
+.toolbar,
+.workspace,
+.app-footer {
+  min-width: 1180px;
 }

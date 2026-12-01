@@ -26,7 +26,7 @@ interface WorkerMessage {
   message?: string;
 }
 
-const COMPILE_TIMEOUT_MS = 90_000;
+const COMPILE_TIMEOUT_MS = 180_000;
 
 /**
  * The `.ino` prelude is required by the horang toolchain, which expects a full

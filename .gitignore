@@ -4,3 +4,5 @@ public/avr
 .vite
 .vercel
 *.local
+
+.vercel
