@@ -4,6 +4,8 @@ A Wokwi-style Arduino simulator that runs **entirely in your browser**. Drag an 
 parts onto the canvas, wire them up, write a sketch, press **Run**, and watch real AVR firmware
 drive the LEDs and serial monitor.
 
+**Live demo: [iotsimcv.vercel.app](https://iotsimcv.vercel.app)**
+
 - **Real firmware, not a mock.** Sketches are compiled to AVR machine code with
   [`@horang-corp/avr-gcc-wasm`](https://www.npmjs.com/package/@horang-corp/avr-gcc-wasm)
   (a WebAssembly port of avr-gcc) and executed by
