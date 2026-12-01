@@ -72,3 +72,14 @@ See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the full design. In short:
 
 See [`KNOWN_LIMITATIONS.md`](./KNOWN_LIMITATIONS.md). Highlights: no analog sensors, no SPI/I2C
 peripherals, resistors are ideal conductors, and the serial monitor is output-only.
+
+## Deploying to Vercel
+
+The repository ships a `vercel.json` (Vite preset, `npm run build`, `dist` output, SPA
+rewrites, caching headers). Import the repo at
+[vercel.com/new](https://vercel.com/new) or run `vercel --prod` from the project root.
+
+`public/avr/` is not uploaded — `npm ci` regenerates it from `node_modules` during the Vercel
+build, so the deployed site serves the compiler from `/avr/`. Because those are GPLv3
+binaries, read [`NOTICE.md`](./NOTICE.md) before pointing a public domain at the deployment.
+
