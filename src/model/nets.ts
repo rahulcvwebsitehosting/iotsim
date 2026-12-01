@@ -1,9 +1,10 @@
-import type { PartEndpoint, PartType } from './types';
+import type { PartEndpoint, PartType, PropertyValue } from './types';
 import { PART_DEFS } from './parts';
 
 export interface NetPart {
   id: string;
   type: PartType;
+  properties?: Record<string, PropertyValue>;
 }
 
 export interface NetWire {
@@ -16,6 +17,8 @@ export interface NetInput {
   parts: NetPart[];
   wires: NetWire[];
   pressedButtons?: ReadonlySet<string>;
+  pressedKeys?: ReadonlySet<string>;
+  joystickButtons?: ReadonlySet<string>;
 }
 
 export interface Netlist {
@@ -61,13 +64,15 @@ class UnionFind {
 }
 
 function addPartPins(uf: UnionFind, partId: string, type: PartType): void {
-  for (const pin of PART_DEFS[type].pins) {
+  const definition = PART_DEFS[type];
+  if (!definition) return;
+  for (const pin of definition.pins) {
     uf.add(endpointKey(partId, pin));
   }
 }
 
 function buildInternalConnections(uf: UnionFind, input: NetInput): void {
-  const { boardId, parts, pressedButtons } = input;
+  const { boardId, parts, pressedButtons, pressedKeys, joystickButtons } = input;
   const key = endpointKey;
 
   // The Uno's three GND header pins are the same electrical node.
@@ -78,17 +83,48 @@ function buildInternalConnections(uf: UnionFind, input: NetInput): void {
   uf.union(key(boardId, 'A5'), key(boardId, 'A5.2'));
 
   for (const part of parts) {
-    if (part.type === 'wokwi-resistor') {
+    const definition = PART_DEFS[part.type];
+    if (!definition) continue;
+    const sim = definition.sim;
+
+    if (sim.kind === 'resistor') {
       // A resistor is treated as a conductor for digital-logic nets.
       uf.union(key(part.id, '1'), key(part.id, '2'));
     }
-    if (part.type === 'wokwi-pushbutton') {
+
+    if (sim.kind === 'button') {
       // Tactile switch: each pair of legs on a side is internally joined.
       uf.union(key(part.id, '1.l'), key(part.id, '2.l'));
       uf.union(key(part.id, '1.r'), key(part.id, '2.r'));
       if (pressedButtons?.has(part.id)) {
         uf.union(key(part.id, '1.l'), key(part.id, '1.r'));
       }
+    }
+
+    if (sim.kind === 'switch') {
+      const position = Number(part.properties?.position ?? 0);
+      uf.union(key(part.id, '2'), key(part.id, position >= 1 ? '3' : '1'));
+    }
+
+    if (sim.kind === 'dip8') {
+      const values = String(part.properties?.values ?? '00000000');
+      for (let index = 0; index < 8; index++) {
+        if (values[index] === '1') {
+          uf.union(key(part.id, `${index + 1}a`), key(part.id, `${index + 1}b`));
+        }
+      }
+    }
+
+    if (sim.kind === 'keypad' && pressedKeys) {
+      for (const pressed of pressedKeys) {
+        const [partId, row, column] = pressed.split(':');
+        if (partId !== part.id) continue;
+        uf.union(key(part.id, row), key(part.id, column));
+      }
+    }
+
+    if (sim.kind === 'joystick' && joystickButtons?.has(part.id)) {
+      uf.union(key(part.id, 'SEL'), key(boardId, 'GND.1'));
     }
   }
 }
@@ -127,7 +163,9 @@ export function buildNets(input: NetInput): Netlist {
   for (const pin of PART_DEFS['arduino-uno'].pins) record(boardId, pin);
   for (const part of parts) {
     if (!partsById.has(part.id)) continue;
-    for (const pin of PART_DEFS[part.type].pins) record(part.id, pin);
+    const definition = PART_DEFS[part.type];
+    if (!definition) continue;
+    for (const pin of definition.pins) record(part.id, pin);
   }
 
   // Wires may reference pins that aren't in a part definition (older projects).

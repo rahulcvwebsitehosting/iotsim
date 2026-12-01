@@ -12,23 +12,48 @@ import {
   MAX_PROJECT_BYTES,
   type PartType,
   type Project,
+  type PropertyValue,
 } from './model/types';
 import { EXAMPLES, blinkExample } from './model/examples';
 import type { Selection } from './model/selection';
 import { isGroundPin } from './board/uno';
+import { PART_DEFS } from './model/parts';
 import { toSimConfig } from './simulation/config';
 import { SimulationClient } from './simulation/client';
-import type { SimConfig, SimState } from './simulation/messages';
+import { EMPTY_SIM_STATE, type SimConfig, type SimState } from './simulation/messages';
 import { Palette } from './components/Palette';
 import { Canvas } from './components/Canvas';
 import { Inspector } from './components/Inspector';
 import { SerialMonitor } from './components/SerialMonitor';
-import { Toolbar, type SimStatus } from './components/Toolbar';
+import { Toolbar } from './components/Toolbar';
+import type { SimStatus } from './components/layout';
 import { EditorPane } from './components/EditorPane';
 
 interface InitialProject {
   project: Project;
   notice: string | null;
+}
+
+/** Open spots beside the board, so a click-to-add lands in the visible bench area. */
+const ADD_SPOTS = [
+  { x: 340, y: 100 },
+  { x: 490, y: 100 },
+  { x: 640, y: 100 },
+  { x: 340, y: 240 },
+  { x: 490, y: 240 },
+  { x: 640, y: 240 },
+  { x: 340, y: 380 },
+  { x: 490, y: 380 },
+  { x: 640, y: 380 },
+];
+
+function nextAddSpot(parts: Project['parts']): { x: number; y: number } {
+  const free = ADD_SPOTS.find((spot) =>
+    parts.every(
+      (part) => Math.abs(part.x - spot.x) >= 140 || Math.abs(part.y - spot.y) >= 120,
+    ),
+  );
+  return free ?? ADD_SPOTS[parts.length % ADD_SPOTS.length];
 }
 
 function readInitialProject(): InitialProject {
@@ -49,8 +74,6 @@ function readInitialProject(): InitialProject {
     };
   }
 }
-
-const EMPTY_SIM_STATE: SimState = { leds: {}, d13: false };
 
 function slugify(value: string): string {
   return value
@@ -203,6 +226,11 @@ export default function App() {
       const part = createPart(type, x, y);
       setProject((current) => ({ ...current, parts: [...current.parts, part] }));
       setSelection({ kind: 'part', id: part.id });
+      window.requestAnimationFrame(() => {
+        document
+          .querySelector<HTMLElement>(`[data-part-id="${part.id}"]`)
+          ?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+      });
     },
     [stopForEdit],
   );
@@ -268,7 +296,7 @@ export default function App() {
   );
 
   const handleUpdatePart = useCallback(
-    (id: string, key: string, value: string | number | boolean) => {
+    (id: string, key: string, value: PropertyValue) => {
       setProject((current) => ({
         ...current,
         parts: current.parts.map((part) =>
@@ -277,14 +305,49 @@ export default function App() {
             : part,
         ),
       }));
+      const build = lastBuildRef.current;
+      if (build) {
+        build.config = {
+          ...build.config,
+          parts: build.config.parts.map((part) =>
+            part.id === id
+              ? { ...part, properties: { ...part.properties, [key]: value } }
+              : part,
+          ),
+        };
+      }
+      simRef.current?.updatePart(id, { [key]: value });
     },
     [],
+  );
+
+  const handlePoke = useCallback(
+    (id: string) => {
+      const part = project.parts.find((candidate) => candidate.id === id);
+      if (!part) return;
+      const def = PART_DEFS[part.type];
+      if (!def) return;
+      if (def.sim.kind === 'analog-sensor') {
+        const level = Number(part.properties.level ?? 50);
+        handleUpdatePart(id, 'level', (level + 15) % 101);
+      } else if (def.sim.kind === 'digital-sensor') {
+        handleUpdatePart(id, 'active', !Boolean(part.properties.active));
+      }
+    },
+    [handleUpdatePart, project.parts],
   );
 
   const handleButton = useCallback((id: string, pressed: boolean) => {
     setButtonStates((current) => ({ ...current, [id]: pressed }));
     simRef.current?.setButton(id, pressed);
   }, []);
+
+  const handleKey = useCallback(
+    (id: string, row: number, column: number, pressed: boolean) => {
+      simRef.current?.setKeypad(id, row, column, pressed);
+    },
+    [],
+  );
 
   const loadProject = useCallback(
     (next: Project) => {
@@ -391,8 +454,18 @@ export default function App() {
 
   useEffect(() => () => haltSimulation(), [haltSimulation]);
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key !== 'Enter') return;
+      event.preventDefault();
+      void handleRun();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleRun]);
+
   return (
-    <div className="app">
+    <div className="app" data-status={status}>
       <Toolbar
         name={project.name}
         status={status}
@@ -421,12 +494,8 @@ export default function App() {
         <div className="left-pane">
           <Palette
             onAdd={(type) => {
-              const offset = project.parts.length;
-              handleAddPart(
-                type,
-                360 + (offset % 3) * 150,
-                140 + (Math.floor(offset / 3) % 3) * 150,
-              );
+              const spot = nextAddSpot(project.parts);
+              handleAddPart(type, spot.x, spot.y);
             }}
             onSelect={setSelection}
             onExample={handleExample}
@@ -434,6 +503,7 @@ export default function App() {
           <Inspector
             project={project}
             selection={selection}
+            simState={simState}
             onUpdatePart={handleUpdatePart}
             onDeletePart={handleDeletePart}
             onDeleteWire={handleDeleteWire}
@@ -451,6 +521,9 @@ export default function App() {
           onAddPart={handleAddPart}
           onAddWire={handleAddWire}
           onButton={handleButton}
+          onKey={handleKey}
+          onProperty={handleUpdatePart}
+          onPoke={handlePoke}
         />
 
         <div className="right-pane">

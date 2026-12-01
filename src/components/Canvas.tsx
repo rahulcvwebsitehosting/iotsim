@@ -1,5 +1,5 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
-import type { Project, PartType, PinInfo } from '../model/types';
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Project, PartType, PinInfo, PropertyValue } from '../model/types';
 import type { Selection } from '../model/selection';
 import { isPartType, PART_DEFS } from '../model/parts';
 import type { SimState } from '../simulation/messages';
@@ -18,6 +18,9 @@ interface CanvasProps {
   onAddPart: (type: PartType, x: number, y: number) => void;
   onAddWire: (from: { part: string; pin: string }, to: { part: string; pin: string }) => void;
   onButton: (id: string, pressed: boolean) => void;
+  onKey: (id: string, row: number, column: number, pressed: boolean) => void;
+  onProperty: (id: string, key: string, value: PropertyValue) => void;
+  onPoke: (id: string) => void;
 }
 
 interface ScenePin {
@@ -57,11 +60,28 @@ export function Canvas({
   onAddPart,
   onAddWire,
   onButton,
+  onKey,
+  onProperty,
+  onPoke,
 }: CanvasProps) {
   const canvasRef = useRef<HTMLDivElement>(null);
   const [pinCache, setPinCache] = useState<Record<string, PinInfo[]>>({});
   const [pending, setPending] = useState<{ part: string; pin: string } | null>(null);
   const [pointer, setPointer] = useState<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !pending) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"], .monaco-editor')) {
+        return;
+      }
+      setPending(null);
+      setPointer(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pending]);
 
   const onPins = useCallback((id: string, pins: PinInfo[]) => {
     setPinCache((current) => {
@@ -176,6 +196,7 @@ export function Canvas({
           x={project.board.x}
           y={project.board.y}
           selected={selection?.kind === 'board'}
+          simState={simState}
           onMove={onMove}
           onSelect={onSelect}
           onPins={onPins}
@@ -190,7 +211,7 @@ export function Canvas({
             y={part.y}
             selected={selection?.kind === 'part' && selection.id === part.id}
             properties={part.properties}
-            led={simState.leds[part.id]}
+            simState={simState}
             pressed={Boolean(buttonStates[part.id])}
             deletable
             onMove={onMove}
@@ -198,6 +219,9 @@ export function Canvas({
             onDelete={onDeletePart}
             onPins={onPins}
             onButton={onButton}
+            onKey={onKey}
+            onProperty={onProperty}
+            onPoke={onPoke}
           />
         ))}
 
@@ -253,7 +277,7 @@ export function Canvas({
                   .filter(Boolean)
                   .join(' ')}
                 style={{ left: pin.x, top: pin.y }}
-                title={`${PART_DEFS[pin.partType].label} · ${pin.name}`}
+                title={`${PART_DEFS[pin.partType].label} pin ${pin.name}`}
                 aria-label={`Pin ${pin.name} on ${PART_DEFS[pin.partType].label}`}
                 data-part-id={pin.partId}
                 data-pin={pin.name}

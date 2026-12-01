@@ -208,7 +208,7 @@ export function createPart(type: PartInstance['type'], x: number, y: number): Pa
     x,
     y,
     rotation: 0,
-    properties: { ...PART_DEFS[type].defaultProperties },
+    properties: { ...PART_DEFS[type].defaults },
   };
 }
 

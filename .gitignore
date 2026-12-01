@@ -4,5 +4,6 @@ public/avr
 .vite
 .vercel
 *.local
+tsconfig.tsbuildinfo
 
 .vercel

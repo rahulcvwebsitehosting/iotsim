@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { CompileDiagnostic } from '../compiler/diagnostics';
 import { monaco } from '../monaco';
-import type { SimStatus } from './Toolbar';
+import type { SimStatus } from './layout';
 
 interface EditorPaneProps {
   sketch: string;

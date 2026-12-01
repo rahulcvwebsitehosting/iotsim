@@ -1,3 +1,4 @@
+import type { PropertyValue } from '../model/types';
 import type { SimConfig, SimEvent, SimState } from './messages';
 
 export interface SimulationHandlers {
@@ -38,6 +39,14 @@ export class SimulationClient {
 
   setButton(partId: string, pressed: boolean): void {
     this.worker?.postMessage({ type: 'button', partId, pressed });
+  }
+
+  updatePart(partId: string, properties: Record<string, PropertyValue>): void {
+    this.worker?.postMessage({ type: 'part', partId, properties });
+  }
+
+  setKeypad(partId: string, row: number, column: number, pressed: boolean): void {
+    this.worker?.postMessage({ type: 'keypad', partId, row, column, pressed });
   }
 
   stop(): void {

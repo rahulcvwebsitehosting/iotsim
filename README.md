@@ -1,4 +1,4 @@
-# IOTSim — Browser Arduino Simulator
+﻿# IOTSim — Browser Arduino Simulator
 
 A Wokwi-style Arduino simulator that runs **entirely in your browser**. Drag an Uno and some
 parts onto the canvas, wire them up, write a sketch, press **Run**, and watch real AVR firmware
@@ -18,6 +18,10 @@ drive the LEDs and serial monitor.
   markers plus a clickable problem list.
 - **Projects survive reload.** The whole project (parts, wires, code) autosaves to
   `localStorage` and can be exported/imported as JSON.
+- **A workbench of 106 parts.** LEDs, buttons, knobs, keypads, servos, buzzers, LCDs,
+  NeoPixels, sensors, motor drivers, radios — search the parts drawer, drop them on the
+  bench, and wire pin-to-pin like the real thing. A fidelity badge on every part tells you
+  whether it is fully simulated or a visual model.
 
 ## Quick start
 
@@ -38,15 +42,23 @@ npm run preview    # serve the production build
 
 ## What's in the box
 
-| Part | Notes |
-| --- | --- |
-| Arduino Uno | ATmega328P @ 16 MHz, all digital/analog/power header pins |
-| LED | Anode/cathode, colour selectable |
-| Resistor | 220 Ω … 1 MΩ, treated as a conductor for netlist purposes |
-| Pushbutton | Momentary; internal side pairs joined, sides joined only while pressed |
+**106 part definitions** across nine drawers — boards, basics, inputs, outputs, displays,
+sensors, motion, connectivity and power. Highlights:
 
-Two examples ship with the app: **Blink** (LED on pin 13 + serial) and **Button + LED**
-(pushbutton on pin 2 with `INPUT_PULLUP`).
+| Group | Simulated highlights |
+| --- | --- |
+| Basics | LED (with PWM brightness), RGB LED, resistor, pushbutton, slide switch, DIP-8 |
+| Inputs | Potentiometer, analog joystick, 4×4 membrane keypad, tactile buttons |
+| Outputs | Buzzer (tone from edges), servo (PWM capture), relay contacts, DC motor |
+| Displays | LCD1602 (parallel watch), LED bar, 7-segment, NeoPixel ring/matrix/stick |
+| Sensors | HC-SR04 ultrasonic, DHT22 climate, LDR/thermistor/pot boards, heart-rate pulse |
+
+The rest of the drawer — I²C/SPI sensor boards, radios, OLED/TFT panels, motor drivers,
+power modules — renders faithfully and wires up, but is labelled **visual model** until its
+protocol is implemented. Each part's inspector note says exactly what is missing.
+
+**Eight starter circuits** ship in the toolbar's *Starter circuits* menu: Blink, Button + LED,
+Knob dimmer, Servo sweep, Ultrasonic ruler, LCD welcome, Keypad reader and DHT22 climate.
 
 ## How it works
 
@@ -55,9 +67,12 @@ See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the full design. In short:
 1. `src/compiler/` — a worker loads the WASM toolchain and runs `buildFirmware(sketch)`.
    Diagnostics are parsed by `src/compiler/diagnostics.ts` into `{file, line, column, message}`.
 2. `src/model/` — Zod-validated project schema, autosave, and a union-find netlist that turns
-   wires + part internals (button contacts, GND aliases) into electrical nodes.
+   wires + part internals (button contacts, keypad rows/columns, GND aliases) into electrical
+   nodes.
 3. `src/simulation/` — a worker runs avr8js, applies external pin levels from the netlist
-   (buttons, `INPUT_PULLUP` defaults), and batches LED/serial state back to the UI.
+   (buttons, `INPUT_PULLUP` defaults, keypad matrix scans), and batches LED/serial/display
+   state back to the UI. Sensor timing models (DHT22, HC-SR04, servo, NeoPixel, buzzer)
+   run against the same clock.
 4. `src/components/` — React UI: palette, canvas, SVG wires, Monaco editor, serial monitor.
 
 ## Licensing and third-party components
@@ -72,8 +87,10 @@ See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the full design. In short:
 
 ## Known limitations
 
-See [`KNOWN_LIMITATIONS.md`](./KNOWN_LIMITATIONS.md). Highlights: no analog sensors, no SPI/I2C
-peripherals, resistors are ideal conductors, and the serial monitor is output-only.
+See [`KNOWN_LIMITATIONS.md`](./KNOWN_LIMITATIONS.md). Highlights: only AVR/Uno targets,
+I²C/SPI/1-Wire buses are not protocol-modelled (those parts are visual models), resistors are
+ideal conductors, sensor values are inspector properties rather than circuit analysis, and
+the serial monitor is output-only.
 
 ## Deploying to Vercel
 
@@ -84,4 +101,3 @@ rewrites, caching headers). Import the repo at
 `public/avr/` is not uploaded — `npm ci` regenerates it from `node_modules` during the Vercel
 build, so the deployed site serves the compiler from `/avr/`. Because those are GPLv3
 binaries, read [`NOTICE.md`](./NOTICE.md) before pointing a public domain at the deployment.
-
