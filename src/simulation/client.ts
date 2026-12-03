@@ -49,6 +49,10 @@ export class SimulationClient {
     this.worker?.postMessage({ type: 'keypad', partId, row, column, pressed });
   }
 
+  setJoystick(partId: string, pressed: boolean): void {
+    this.worker?.postMessage({ type: 'joystick', partId, pressed });
+  }
+
   stop(): void {
     this.worker?.terminate();
     this.worker = null;

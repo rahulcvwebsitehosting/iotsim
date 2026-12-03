@@ -1,0 +1,59 @@
+[
+  {
+    "name": "Adafruit_NeoPixel",
+    "header": "Adafruit_NeoPixel.h",
+    "sources": ["Adafruit_NeoPixel.cpp"]
+  },
+  {
+    "name": "EEPROM",
+    "header": "EEPROM.h",
+    "sources": ["EEPROM.cpp"]
+  },
+  {
+    "name": "IRremote",
+    "header": "IRremote.h",
+    "sources": [
+      "ir_BoseWave.cpp",
+      "ir_Denon.cpp",
+      "ir_Dish.cpp",
+      "ir_DistanceProtocol.cpp",
+      "ir_JVC.cpp",
+      "ir_Kaseikyo.cpp",
+      "ir_Lego.cpp",
+      "ir_LG.cpp",
+      "ir_MagiQuest.cpp",
+      "ir_NEC.cpp",
+      "ir_Pronto.cpp",
+      "ir_RC5_RC6.cpp",
+      "ir_Samsung.cpp",
+      "ir_Sony.cpp",
+      "ir_Template.cpp",
+      "ir_Whynter.cpp"
+    ]
+  },
+  {
+    "name": "Keypad",
+    "header": "Keypad.h",
+    "sources": ["Key.cpp", "Keypad.cpp"]
+  },
+  {
+    "name": "LiquidCrystal",
+    "header": "LiquidCrystal.h",
+    "sources": ["LiquidCrystal.cpp"]
+  },
+  {
+    "name": "LiquidCrystal_I2C",
+    "header": "LiquidCrystal_I2C.h",
+    "sources": ["LiquidCrystal_I2C.cpp"]
+  },
+  {
+    "name": "SoftwareSerial",
+    "header": "SoftwareSerial.h",
+    "sources": ["SoftwareSerial.cpp"]
+  },
+  {
+    "name": "Stepper",
+    "header": "Stepper.h",
+    "sources": ["Stepper.cpp"]
+  }
+]

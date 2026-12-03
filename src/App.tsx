@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CompileDiagnostic } from './compiler/diagnostics';
 import { compileSketch } from './compiler/compilerClient';
 import {
+  clearStoredBackup,
   createPart,
+  hasStoredBackup,
+  loadStoredBackup,
   loadStoredProject,
   newId,
   parseProjectJson,
@@ -18,6 +21,7 @@ import { EXAMPLES, blinkExample } from './model/examples';
 import type { Selection } from './model/selection';
 import { isGroundPin } from './board/uno';
 import { PART_DEFS } from './model/parts';
+import { wiringIssues } from './model/wiring';
 import { toSimConfig } from './simulation/config';
 import { SimulationClient } from './simulation/client';
 import { EMPTY_SIM_STATE, type SimConfig, type SimState } from './simulation/messages';
@@ -32,6 +36,7 @@ import { EditorPane } from './components/EditorPane';
 interface InitialProject {
   project: Project;
   notice: string | null;
+  backupAvailable: boolean;
 }
 
 /** Open spots beside the board, so a click-to-add lands in the visible bench area. */
@@ -59,18 +64,26 @@ function nextAddSpot(parts: Project['parts']): { x: number; y: number } {
 function readInitialProject(): InitialProject {
   try {
     const stored = loadStoredProject();
-    if (!stored) return { project: blinkExample(), notice: null };
+    if (!stored) {
+      return { project: blinkExample(), notice: null, backupAvailable: hasStoredBackup() };
+    }
     if (!stored.ok) {
       return {
         project: blinkExample(),
         notice: `Could not load the saved project: ${stored.error}. A backup was kept in local storage.`,
+        backupAvailable: hasStoredBackup(),
       };
     }
-    return { project: stored.project, notice: null };
+    return {
+      project: stored.project,
+      notice: stored.warnings[0] ?? null,
+      backupAvailable: hasStoredBackup(),
+    };
   } catch (error) {
     return {
       project: blinkExample(),
       notice: error instanceof Error ? error.message : 'Could not read local storage.',
+      backupAvailable: hasStoredBackup(),
     };
   }
 }
@@ -83,6 +96,22 @@ function slugify(value: string): string {
     .slice(0, 60);
 }
 
+function compilerAssetsCached(): boolean {
+  try {
+    return localStorage.getItem('iotsim.compiler.cached') === '1';
+  } catch {
+    return false;
+  }
+}
+
+function markCompilerAssetsCached(): void {
+  try {
+    localStorage.setItem('iotsim.compiler.cached', '1');
+  } catch {
+    // A missing flag only means the download note is shown again.
+  }
+}
+
 export default function App() {
   const initialRef = useRef<InitialProject | null>(null);
   if (!initialRef.current) initialRef.current = readInitialProject();
@@ -93,17 +122,25 @@ export default function App() {
   const [status, setStatus] = useState<SimStatus>('idle');
   const [diagnostics, setDiagnostics] = useState<CompileDiagnostic[]>([]);
   const [compileMessage, setCompileMessage] = useState('');
+  const [compileSeconds, setCompileSeconds] = useState(0);
   const [serial, setSerial] = useState('');
   const [simState, setSimState] = useState<SimState>(EMPTY_SIM_STATE);
   const [buttonStates, setButtonStates] = useState<Record<string, boolean>>({});
   const [flash, setFlash] = useState<{ bytes: number; fits: boolean } | null>(null);
   const [hasBuild, setHasBuild] = useState(false);
   const [notice, setNotice] = useState<string | null>(initial.notice);
+  const [backupAvailable, setBackupAvailable] = useState(initial.backupAvailable);
 
   const simRef = useRef<SimulationClient | null>(null);
   const lastBuildRef = useRef<{ hex: string; config: SimConfig } | null>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
   const runIdRef = useRef(0);
+  const compilingRef = useRef(false);
+  // Mirrors the sketch in the project so that editor round-trips (which do
+  // not change anything) can be told apart from a real edit.
+  const sketchRef = useRef(initial.project.sketch);
+
+  const issues = useMemo(() => wiringIssues(project), [project]);
 
   const haltSimulation = useCallback(() => {
     simRef.current?.stop();
@@ -115,13 +152,24 @@ export default function App() {
     setButtonStates({});
   }, []);
 
+  /**
+   * Throw away a build that is on its way. Without this an edit made while the
+   * compiler was busy would still start the stale firmware.
+   */
+  const invalidateRun = useCallback(() => {
+    runIdRef.current += 1;
+    compilingRef.current = false;
+    setStatus((current) => (current === 'compiling' ? 'idle' : current));
+  }, []);
+
   const stopForEdit = useCallback(() => {
+    invalidateRun();
     haltSimulation();
     setStatus('idle');
     resetVisuals();
     lastBuildRef.current = null;
     setHasBuild(false);
-  }, [haltSimulation, resetVisuals]);
+  }, [haltSimulation, invalidateRun, resetVisuals]);
 
   const startSimulation = useCallback(
     (hex: string, config: SimConfig) => {
@@ -148,13 +196,18 @@ export default function App() {
   );
 
   const handleRun = useCallback(async () => {
+    // Guard against a second compile while one is already running.
+    if (compilingRef.current) return;
+    compilingRef.current = true;
     runIdRef.current += 1;
     const runId = runIdRef.current;
     haltSimulation();
     setStatus('compiling');
     setDiagnostics([]);
     setCompileMessage(
-      'Compiling in your browser… the first run downloads about 53 MB of compiler assets, then caches them.',
+      compilerAssetsCached()
+        ? 'Compiling in your browser…'
+        : 'Compiling in your browser… the first run downloads about 53 MB of compiler assets, then caches them.',
     );
     setSerial('');
     resetVisuals();
@@ -162,6 +215,7 @@ export default function App() {
     const config = toSimConfig(project);
     const result = await compileSketch(project.sketch);
     if (runId !== runIdRef.current) return;
+    compilingRef.current = false;
 
     if (!result.ok) {
       setStatus('error');
@@ -179,6 +233,7 @@ export default function App() {
       return;
     }
 
+    markCompilerAssetsCached();
     lastBuildRef.current = { hex: result.hex, config };
     setHasBuild(true);
     setCompileMessage('');
@@ -186,11 +241,11 @@ export default function App() {
   }, [haltSimulation, project, resetVisuals, startSimulation]);
 
   const handleStop = useCallback(() => {
-    runIdRef.current += 1;
+    invalidateRun();
     haltSimulation();
     setStatus('stopped');
     resetVisuals();
-  }, [haltSimulation, resetVisuals]);
+  }, [haltSimulation, invalidateRun, resetVisuals]);
 
   const handleReset = useCallback(() => {
     const build = lastBuildRef.current;
@@ -202,15 +257,18 @@ export default function App() {
   }, [handleRun, startSimulation]);
 
   const handleMove = useCallback((id: string, x: number, y: number) => {
+    // Parts may not leave the bench, so the coordinates are clamped.
+    const nextX = Math.max(0, Math.round(x));
+    const nextY = Math.max(0, Math.round(y));
     setProject((current) => {
       if (id === current.board.id) {
-        if (current.board.x === x && current.board.y === y) return current;
-        return { ...current, board: { ...current.board, x, y } };
+        if (current.board.x === nextX && current.board.y === nextY) return current;
+        return { ...current, board: { ...current.board, x: nextX, y: nextY } };
       }
       return {
         ...current,
         parts: current.parts.map((part) =>
-          part.id === id ? { ...part, x, y } : part,
+          part.id === id ? { ...part, x: nextX, y: nextY } : part,
         ),
       };
     });
@@ -223,7 +281,7 @@ export default function App() {
         return;
       }
       stopForEdit();
-      const part = createPart(type, x, y);
+      const part = createPart(type, Math.max(0, x), Math.max(0, y));
       setProject((current) => ({ ...current, parts: [...current.parts, part] }));
       setSelection({ kind: 'part', id: part.id });
       window.requestAnimationFrame(() => {
@@ -252,6 +310,23 @@ export default function App() {
 
   const handleAddWire = useCallback(
     (from: { part: string; pin: string }, to: { part: string; pin: string }) => {
+      const endpointExists = (endpoint: { part: string; pin: string }): boolean => {
+        if (endpoint.part === project.board.id) {
+          return PART_DEFS['arduino-uno'].pins.includes(endpoint.pin);
+        }
+        const part = project.parts.find((candidate) => candidate.id === endpoint.part);
+        if (!part) return false;
+        const definition = PART_DEFS[part.type];
+        return Boolean(definition && definition.pins.includes(endpoint.pin));
+      };
+
+      // A wire may only join pins that really exist, otherwise the saved
+      // project would fail to load again.
+      if (!endpointExists(from) || !endpointExists(to)) {
+        setNotice('That pin is no longer on the bench, so no wire was drawn.');
+        return;
+      }
+
       const existing = project.wires.some(
         (wire) =>
           (wire.from.part === from.part &&
@@ -280,7 +355,7 @@ export default function App() {
       setProject((current) => ({ ...current, wires: [...current.wires, wire] }));
       setSelection({ kind: 'wire', id: wire.id });
     },
-    [project.board.id, project.wires, stopForEdit],
+    [project.board.id, project.parts, project.wires, stopForEdit],
   );
 
   const handleDeleteWire = useCallback(
@@ -349,10 +424,16 @@ export default function App() {
     [],
   );
 
+  const handleJoystick = useCallback((id: string, pressed: boolean) => {
+    setButtonStates((current) => ({ ...current, [id]: pressed }));
+    simRef.current?.setJoystick(id, pressed);
+  }, []);
+
   const loadProject = useCallback(
     (next: Project) => {
-      runIdRef.current += 1;
+      invalidateRun();
       haltSimulation();
+      sketchRef.current = next.sketch;
       setProject(next);
       setSelection(null);
       setStatus('idle');
@@ -364,26 +445,42 @@ export default function App() {
       lastBuildRef.current = null;
       setHasBuild(false);
     },
-    [haltSimulation, resetVisuals],
+    [haltSimulation, invalidateRun, resetVisuals],
   );
 
   const handleExample = useCallback(
     (id: string) => {
       const example = EXAMPLES.find((candidate) => candidate.id === id);
       if (!example) return;
+      // Loading an example replaces whatever is on the bench.
+      if (
+        project.parts.length > 0 &&
+        !window.confirm(`Load "${example.name}"? The current bench will be replaced.`)
+      ) {
+        return;
+      }
       loadProject(example.create());
       setNotice(null);
     },
-    [loadProject],
+    [loadProject, project.parts.length],
   );
 
-  const handleSketchChange = useCallback((value: string) => {
-    setProject((current) =>
-      current.sketch === value ? current : { ...current, sketch: value },
-    );
-    lastBuildRef.current = null;
-    setHasBuild(false);
-  }, []);
+  const handleSketchChange = useCallback(
+    (value: string) => {
+      // The editor also reports the value back when it is filled in
+      // programmatically (loading an example, restoring a project). Only a
+      // real edit may throw away a build that is on its way.
+      if (sketchRef.current === value) return;
+      sketchRef.current = value;
+      invalidateRun();
+      setProject((current) =>
+        current.sketch === value ? current : { ...current, sketch: value },
+      );
+      lastBuildRef.current = null;
+      setHasBuild(false);
+    },
+    [invalidateRun],
+  );
 
   const handleNameChange = useCallback((name: string) => {
     setProject((current) => ({ ...current, name }));
@@ -404,10 +501,16 @@ export default function App() {
         setNotice(`Import failed: ${result.error}`);
         return;
       }
+      if (
+        project.parts.length > 0 &&
+        !window.confirm('Import this project? The current bench will be replaced.')
+      ) {
+        return;
+      }
       loadProject(result.project);
-      setNotice(null);
+      setNotice(result.warnings[0] ?? null);
     },
-    [loadProject],
+    [loadProject, project.parts.length],
   );
 
   const handleExport = useCallback(() => {
@@ -421,6 +524,22 @@ export default function App() {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }, [project]);
 
+  const handleRestoreBackup = useCallback(() => {
+    const backup = loadStoredBackup();
+    if (!backup) {
+      setNotice('There is no recoverable backup.');
+      return;
+    }
+    if (!backup.ok) {
+      setNotice(`The backup cannot be read either: ${backup.error}`);
+      return;
+    }
+    loadProject(backup.project);
+    clearStoredBackup();
+    setBackupAvailable(false);
+    setNotice(backup.warnings[0] ?? 'Restored the backup copy of your project.');
+  }, [loadProject]);
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
       const result = saveStoredProject(project);
@@ -428,6 +547,18 @@ export default function App() {
     }, 500);
     return () => window.clearTimeout(timer);
   }, [project]);
+
+  useEffect(() => {
+    if (status !== 'compiling') {
+      setCompileSeconds(0);
+      return;
+    }
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      setCompileSeconds(Math.round((Date.now() - started) / 1000));
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [status]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -457,11 +588,13 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.key !== 'Enter') return;
+      // Capture phase: the editor swallows the key otherwise.
       event.preventDefault();
+      event.stopPropagation();
       void handleRun();
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [handleRun]);
 
   return (
@@ -472,6 +605,7 @@ export default function App() {
         flash={flash}
         d13={simState.d13}
         canReset={hasBuild}
+        compileSeconds={compileSeconds}
         onNameChange={handleNameChange}
         onRun={() => void handleRun()}
         onStop={handleStop}
@@ -484,6 +618,11 @@ export default function App() {
       {notice && (
         <div className="notice" role="status">
           <span>{notice}</span>
+          {backupAvailable && (
+            <button type="button" className="notice-action" onClick={handleRestoreBackup}>
+              Restore backup
+            </button>
+          )}
           <button type="button" aria-label="Dismiss" onClick={() => setNotice(null)}>
             ×
           </button>
@@ -504,6 +643,7 @@ export default function App() {
             project={project}
             selection={selection}
             simState={simState}
+            issues={issues}
             onUpdatePart={handleUpdatePart}
             onDeletePart={handleDeletePart}
             onDeleteWire={handleDeleteWire}
@@ -522,6 +662,7 @@ export default function App() {
           onAddWire={handleAddWire}
           onButton={handleButton}
           onKey={handleKey}
+          onJoystick={handleJoystick}
           onProperty={handleUpdatePart}
           onPoke={handlePoke}
         />

@@ -7,6 +7,7 @@ interface ToolbarProps {
   flash: { bytes: number; fits: boolean } | null;
   d13: boolean;
   canReset: boolean;
+  compileSeconds?: number;
   onNameChange: (name: string) => void;
   onRun: () => void;
   onStop: () => void;
@@ -61,6 +62,7 @@ export function Toolbar({
   flash,
   d13,
   canReset,
+  compileSeconds = 0,
   onNameChange,
   onRun,
   onStop,
@@ -112,8 +114,12 @@ export function Toolbar({
           className="button"
           data-testid="stop-button"
           onClick={onStop}
-          disabled={status !== 'running'}
-          title="Stop the simulation"
+          disabled={status !== 'running' && status !== 'compiling'}
+          title={
+            status === 'compiling'
+              ? 'Cancel the build'
+              : 'Stop the simulation'
+          }
         >
           <IconStop />
           Stop
@@ -139,6 +145,11 @@ export function Toolbar({
       >
         <span className="status-dot" />
         <span className="status-label">{STATUS_LABEL[status]}</span>
+        {status === 'compiling' && (
+          <span className="status-seconds" data-testid="compile-seconds">
+            {compileSeconds}s
+          </span>
+        )}
         {status === 'compiling' && <span className="status-sweep" aria-hidden="true" />}
       </div>
 

@@ -27,6 +27,7 @@ interface PartViewProps {
   onPins: (id: string, pins: PinInfo[]) => void;
   onButton?: (id: string, pressed: boolean) => void;
   onKey?: (id: string, row: number, column: number, pressed: boolean) => void;
+  onJoystick?: (id: string, pressed: boolean) => void;
   onProperty?: (id: string, key: string, value: PropertyValue) => void;
   onPoke?: (id: string) => void;
 }
@@ -35,13 +36,15 @@ type WokwiElement = HTMLElement & {
   value?: boolean | string | number | number[];
   brightness?: number;
   color?: string;
+  lightColor?: string | null;
   pressed?: boolean;
   label?: string;
   angle?: number;
   horn?: string;
   hasSignal?: boolean;
   text?: string;
-  characters?: Uint8Array;
+  characters?: number[] | Uint8Array;
+  font?: Uint8Array;
   backlight?: boolean;
   cursor?: boolean;
   blink?: boolean;
@@ -177,6 +180,54 @@ function ModuleGraphic({
   );
 }
 
+/**
+ * The `wokwi-led` element only knows a handful of colours, so the extra
+ * catalogue colours are mapped onto a body colour plus a custom glow.
+ */
+function ledColor(name: string): { body: string; glow: string | null } {
+  switch (name) {
+    case 'warm-white':
+      return { body: 'white', glow: '#ffe7b3' };
+    case 'uv':
+      return { body: 'purple', glow: '#b98cff' };
+    case 'red':
+    case 'green':
+    case 'blue':
+    case 'yellow':
+    case 'orange':
+    case 'white':
+      return { body: name, glow: null };
+    default:
+      return { body: 'red', glow: null };
+  }
+}
+
+/** The LCD element draws bit 0 on the left, the HD44780 draws bit 4. */
+function reverseFiveBits(value: number): number {
+  const bits = value & 0x1f;
+  return (
+    ((bits & 0x01) << 4) |
+    ((bits & 0x02) << 2) |
+    (bits & 0x04) |
+    ((bits & 0x08) >> 2) |
+    ((bits & 0x10) >> 4)
+  );
+}
+
+/** Build a font ROM with the custom CGRAM glyphs swapped in. */
+function patchedFont(base: Uint8Array | undefined, glyphs: number[][]): Uint8Array {
+  const font = base ? new Uint8Array(base) : new Uint8Array(256 * 8);
+  glyphs.forEach((rows, index) => {
+    if (!rows || index > 7) return;
+    for (let row = 0; row < 8; row++) {
+      const value = reverseFiveBits(rows[row] ?? 0);
+      font[index * 8 + row] = value;
+      font[(index + 8) * 8 + row] = value;
+    }
+  });
+  return font;
+}
+
 function moduleSummary(def: PartDefinition, simState: SimState, id: string): string {
   const kind = def.sim.kind;
   const sensor = simState.sensors[id];
@@ -210,20 +261,24 @@ export function PartView({
   onPins,
   onButton,
   onKey,
+  onJoystick,
   onProperty,
   onPoke,
 }: PartViewProps) {
   const def = getPartDef(type);
   const bodyRef = useRef<HTMLDivElement>(null);
   const elementRef = useRef<WokwiElement | null>(null);
+  const originalFontRef = useRef<Uint8Array | null>(null);
   const onPinsRef = useRef(onPins);
   const onButtonRef = useRef(onButton);
   const onKeyRef = useRef(onKey);
+  const onJoystickRef = useRef(onJoystick);
   const onPropertyRef = useRef(onProperty);
   const propertiesRef = useRef(properties);
   onPinsRef.current = onPins;
   onButtonRef.current = onButton;
   onKeyRef.current = onKey;
+  onJoystickRef.current = onJoystick;
   onPropertyRef.current = onProperty;
   propertiesRef.current = properties;
 
@@ -272,8 +327,22 @@ export function PartView({
       requestAnimationFrame(readPins);
     });
 
-    const handleButtonPress = () => onButtonRef.current?.(id, true);
-    const handleButtonRelease = () => onButtonRef.current?.(id, false);
+    const handleButtonPress = () => {
+      if (def.sim.kind === 'joystick') {
+        onJoystickRef.current?.(id, true);
+        onPropertyRef.current?.(id, 'pressed', true);
+        return;
+      }
+      onButtonRef.current?.(id, true);
+    };
+    const handleButtonRelease = () => {
+      if (def.sim.kind === 'joystick') {
+        onJoystickRef.current?.(id, false);
+        onPropertyRef.current?.(id, 'pressed', false);
+        return;
+      }
+      onButtonRef.current?.(id, false);
+    };
     const handleInput = () => {
       if (def.sim.kind === 'pot') {
         onPropertyRef.current?.(id, 'value', Math.round(Number(element.value ?? 0)));
@@ -341,7 +410,9 @@ export function PartView({
     if (kind === 'led') {
       element.value = Boolean(led?.on);
       element.brightness = led?.brightness ?? 0;
-      element.color = String(properties.color ?? 'red');
+      const color = ledColor(String(properties.color ?? 'red'));
+      element.color = color.body;
+      element.lightColor = color.glow;
     } else if (kind === 'rgb-led') {
       element.ledRed = rgb?.r ?? 0;
       element.ledGreen = rgb?.g ?? 0;
@@ -374,14 +445,19 @@ export function PartView({
     } else if (kind === 'lcd') {
       const lcd: LcdVisual | undefined = simState.lcds[id];
       if (lcd) {
-        const flat = lcd.text
-          .split('\n')
-          .map((row) => row.padEnd(lcd.text.includes('\n') ? lcd.text.split('\n')[0].length : 16, ' '))
-          .join('');
-        element.text = flat;
+        element.characters = lcd.characters;
         element.cursorX = lcd.cursorX;
         element.cursorY = lcd.cursorY;
         element.backlight = lcd.backlight;
+        element.cursor = lcd.cursorVisible;
+        element.blink = lcd.blinkVisible;
+        if (!originalFontRef.current && element.font) {
+          originalFontRef.current = element.font;
+        }
+        element.font =
+          lcd.glyphs.length > 0
+            ? patchedFont(originalFontRef.current ?? undefined, lcd.glyphs)
+            : (originalFontRef.current ?? element.font);
       }
     } else if (kind === 'neopixel') {
       const pixels = simState.neopixels[id] ?? [];
@@ -428,9 +504,11 @@ export function PartView({
     const up = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
   };
 
   const className = [

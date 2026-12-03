@@ -1,18 +1,18 @@
-import * as monaco from 'monaco-editor';
-import editorWorker from 'monaco-editor/editor/editor.worker.js?worker';
-import 'monaco-editor/languages/definitions/cpp/register.js';
+import type * as Monaco from 'monaco-editor/editor/editor.api';
 
-interface MonacoGlobal {
-  MonacoEnvironment?: {
-    getWorker: () => Worker;
-  };
-}
+/**
+ * Name of the Monaco theme used by the code editor.
+ */
+export const IOTSIM_DARK_THEME = 'iotsim-dark';
 
-(self as unknown as MonacoGlobal).MonacoEnvironment = {
-  getWorker: () => new editorWorker(),
-};
-
-monaco.editor.defineTheme('iotsim-dark', {
+/**
+ * `iotsim-dark` theme definition.
+ *
+ * The rules and colours are kept byte-for-byte identical to the theme that was
+ * previously registered from `src/monaco.ts` so the editor keeps rendering the
+ * exact same pixels.
+ */
+export const iotsimDarkThemeData: Monaco.editor.IStandaloneThemeData = {
   base: 'vs-dark',
   inherit: true,
   rules: [
@@ -35,6 +35,4 @@ monaco.editor.defineTheme('iotsim-dark', {
     'editorWidget.background': '#29251f',
     'editorWidget.border': '#4a4336',
   },
-});
-
-export { monaco };
+};

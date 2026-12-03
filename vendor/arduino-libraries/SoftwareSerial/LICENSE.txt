@@ -1,0 +1,44 @@
+SoftwareSerial for Arduino AVR - license notice
+==============================================
+
+Upstream source
+---------------
+  Library:  SoftwareSerial (version 1.0)
+  Repository: https://github.com/arduino/ArduinoCore-avr
+  Path:      libraries/SoftwareSerial/src/SoftwareSerial.{h,cpp}
+  Authors:   Arduino (Michael Margolis, and others)
+
+The ArduinoCore-avr repository does not ship a standalone license file for
+this library; the license is declared in the header comment of
+`SoftwareSerial.h`.  The notice is reproduced verbatim below.
+
+----------------------------------------------------------------------
+SoftwareSerial.h (formerly NewSoftSerial.h) -
+Multi-instance software serial library for Arduino/Wiring
+-- Interrupt-driven receive and other improvements by ladyada
+   (http://ladyada.net)
+-- Tuning, circular buffer, derivation from class Print/Stream,
+   multi-instance support, porting to 8MHz processors,
+   various optimizations, PROGMEM delay tables, inverse logic and
+   direct port writing by Mikal Hart (http://www.arduiniana.org)
+-- Pin change interrupt macros by Paul Stoffregen (http://www.pjrc.com)
+-- 20MHz processor support by Garrett Mace (http://www.macetech.com)
+-- ATmega1280/2560 support by Brett Hagman (http://www.rogerbobostick.com)
+
+This library is free software; you can redistribute it and/or
+modify it under the terms of the GNU Lesser General Public
+License as published by the Free Software Foundation; either
+version 2.1 of the License, or (at your option) any later version.
+
+This library is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+Lesser General Public License for more details.
+
+You should have received a copy of the GNU Lesser General Public
+License along with this library; if not, write to the Free Software
+Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+
+The latest version of this library can always be found at
+http://arduiniana.org.
+----------------------------------------------------------------------

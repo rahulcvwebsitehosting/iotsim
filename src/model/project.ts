@@ -49,14 +49,20 @@ const boardSchema = z.object({
 
 const rawProjectSchema = z.object({
   schemaVersion: z.literal(PROJECT_SCHEMA_VERSION),
-  name: z.string().min(1).max(80),
+  // An empty project name is allowed: the bench works fine without one and
+  // rejecting it used to make the autosave write a file that could not be
+  // loaded again.
+  name: z.string().max(80),
   board: boardSchema,
   parts: z.array(partSchema).max(MAX_PARTS),
   wires: z.array(wireSchema).max(MAX_WIRES),
   sketch: z.string().max(MAX_SKETCH_BYTES),
 });
 
-export const projectSchema = rawProjectSchema.superRefine((project, ctx) => {
+function validateProject(
+  project: z.infer<typeof rawProjectSchema>,
+  ctx: z.RefinementCtx,
+): void {
   const ids = new Set<string>([project.board.id]);
   if (project.board.id.length === 0) {
     ctx.addIssue({ code: 'custom', path: ['board', 'id'], message: 'Board id is required' });
@@ -130,9 +136,13 @@ export const projectSchema = rawProjectSchema.superRefine((project, ctx) => {
       });
     }
   });
-});
+}
 
-export type ParseResult = { ok: true; project: Project } | { ok: false; error: string };
+export const projectSchema = rawProjectSchema.superRefine(validateProject);
+
+export type ParseResult =
+  | { ok: true; project: Project; warnings: string[] }
+  | { ok: false; error: string };
 
 function formatZodError(error: z.ZodError): string {
   const first = error.issues[0];
@@ -141,10 +151,30 @@ function formatZodError(error: z.ZodError): string {
   return `${path}${first.message}`;
 }
 
-export function parseProject(input: unknown): ParseResult {
-  const result = projectSchema.safeParse(input);
+export interface ParseOptions {
+  /**
+   * Largest sketch that is accepted. Defaults to the limit used when saving;
+   * loading is more forgiving so that a project with a huge sketch is not
+   * thrown away.
+   */
+  maxSketchBytes?: number;
+}
+
+export function parseProject(input: unknown, options: ParseOptions = {}): ParseResult {
+  const maxSketchBytes = options.maxSketchBytes ?? MAX_SKETCH_BYTES;
+  const schema =
+    maxSketchBytes === MAX_SKETCH_BYTES
+      ? projectSchema
+      : rawProjectSchema.extend({ sketch: z.string().max(maxSketchBytes) }).superRefine(validateProject);
+  const result = schema.safeParse(input);
   if (!result.success) return { ok: false, error: formatZodError(result.error) };
-  return { ok: true, project: result.data as Project };
+  const warnings: string[] = [];
+  if (result.data.sketch.length > MAX_SKETCH_BYTES) {
+    warnings.push(
+      `The sketch is ${result.data.sketch.length.toLocaleString()} bytes, larger than the ${MAX_SKETCH_BYTES.toLocaleString()} byte editor limit. It may not compile.`,
+    );
+  }
+  return { ok: true, project: result.data as Project, warnings };
 }
 
 export function parseProjectJson(text: string): ParseResult {
@@ -157,7 +187,9 @@ export function parseProjectJson(text: string): ParseResult {
   } catch {
     return { ok: false, error: 'File is not valid JSON' };
   }
-  return parseProject(json);
+  // Be forgiving on load: a sketch that is larger than the editor limit is
+  // still worth keeping, the user can trim it afterwards.
+  return parseProject(json, { maxSketchBytes: MAX_PROJECT_BYTES });
 }
 
 export function loadStoredProject(): ParseResult | null {
@@ -180,7 +212,40 @@ export function loadStoredProject(): ParseResult | null {
   return result;
 }
 
+/** Read the untouched copy that is kept when a project fails to load. */
+export function loadStoredBackup(): ParseResult | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_BACKUP_KEY);
+    if (!raw) return null;
+    return parseProjectJson(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function hasStoredBackup(): boolean {
+  try {
+    return Boolean(localStorage.getItem(STORAGE_BACKUP_KEY));
+  } catch {
+    return false;
+  }
+}
+
+export function clearStoredBackup(): void {
+  try {
+    localStorage.removeItem(STORAGE_BACKUP_KEY);
+  } catch {
+    // Nothing to do.
+  }
+}
+
 export function saveStoredProject(project: Project): { ok: boolean; error?: string } {
+  // Validate before writing: storing a project that cannot be parsed again
+  // would lose the user's work on the next reload.
+  const validation = parseProject(project);
+  if (!validation.ok) {
+    return { ok: false, error: `Could not autosave: ${validation.error}` };
+  }
   try {
     const serialized = JSON.stringify(project);
     if (serialized.length > MAX_PROJECT_BYTES) {

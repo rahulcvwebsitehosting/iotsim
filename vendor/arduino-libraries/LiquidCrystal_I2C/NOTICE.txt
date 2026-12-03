@@ -1,0 +1,23 @@
+LiquidCrystal_I2C - upstream license notice
+===========================================
+
+Upstream source
+---------------
+  Library:  LiquidCrystal_I2C (version 1.1.4)
+  Repository: https://github.com/marcoschwartz/LiquidCrystal_I2C
+  Files:     LiquidCrystal_I2C.h, LiquidCrystal_I2C.cpp
+  Author:    Frank de Brabander
+  Maintainer: Marco Schwartz <marcolivier.schwartz@gmail.com>
+
+The upstream repository does NOT contain a LICENSE file, and neither
+`README.md`, `library.properties`, `library.json`, `LiquidCrystal_I2C.h` nor
+`LiquidCrystal_I2C.cpp` contains any license statement or copyright notice.
+
+Because no license has been granted by the upstream author, the sources are
+redistributed here unmodified and unchanged (a verbatim copy of the upstream
+files) so that IOTSim sketches can use them in the offline simulator.  No
+additional rights are granted by IOTSim beyond what the upstream author has
+already granted, and no additional rights are asserted by IOTSim either.
+
+If you distribute this software further, replace this file with the license
+terms you have obtained from the upstream author.

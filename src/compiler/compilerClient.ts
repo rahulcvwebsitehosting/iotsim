@@ -1,4 +1,5 @@
 import type { CompileDiagnostic } from './diagnostics';
+import { detectLibraries, unityIncludes } from './libraries';
 
 export interface CompileSuccess {
   ok: true;
@@ -32,9 +33,16 @@ const COMPILE_TIMEOUT_MS = 180_000;
  * The `.ino` prelude is required by the horang toolchain, which expects a full
  * C++ translation unit including Arduino.h. `#line` keeps diagnostics mapped
  * to the user's line numbers.
+ *
+ * Libraries that the sketch asks for are appended at the very end of the
+ * translation unit. The compiler builds a single translation unit, so the
+ * library sources have to be pulled in explicitly; appending them keeps the
+ * user's own line numbers intact.
  */
 export function wrapSketch(source: string): string {
-  return `#include <Arduino.h>\n#line 1 "sketch.ino"\n${source}\n`;
+  const unity = unityIncludes(detectLibraries(source));
+  const suffix = unity ? `\n${unity}\n` : '\n';
+  return `#include <Arduino.h>\n#line 1 "sketch.ino"\n${source}${suffix}`;
 }
 
 export function compilerAssetsBase(): string {
@@ -66,7 +74,7 @@ export function compileSketch(source: string): Promise<CompileResult> {
       finish({
         ok: false,
         diagnostics: [],
-        message: 'Compilation timed out after 90 seconds. Try a smaller sketch or reload the page.',
+        message: `Compilation timed out after ${Math.round(COMPILE_TIMEOUT_MS / 1000)} seconds. Try a smaller sketch or reload the page.`,
       });
     }, COMPILE_TIMEOUT_MS);
 

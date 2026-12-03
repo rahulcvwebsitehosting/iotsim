@@ -39,3 +39,31 @@ obligation attaches to the binaries you distribute.
 | `react`, `react-dom` | MIT | UI |
 | `zod` | MIT | Project schema validation |
 | `@horang-corp/avr-gcc-wasm` | GPLv3 (binaries) | AVR compilation (not redistributed here) |
+
+## Vendored Arduino libraries
+
+The Arduino libraries under `vendor/arduino-libraries/` **are** committed to
+this repository and are therefore redistributed with it. Each library keeps
+its own upstream licence file next to its sources, and
+[`vendor/arduino-libraries/README.md`](./vendor/arduino-libraries/README.md)
+records the exact upstream tag each copy was taken from.
+
+| Library | License | Licence file |
+| --- | --- | --- |
+| `Adafruit_NeoPixel` | LGPL-3.0-or-later | `Adafruit_NeoPixel/COPYING` |
+| `EEPROM` | MIT | original IOTSim implementation, see the vendor README |
+| `IRremote` | MIT | `IRremote/LICENSE.txt` |
+| `Keypad` | GPL-3.0 (the upstream header claims LGPL-2.1 — both are recorded) | `Keypad/LICENSE` |
+| `LiquidCrystal` | LGPL-2.1-or-later | `LiquidCrystal/LICENSE.txt` |
+| `LiquidCrystal_I2C` | unspecified upstream | `LiquidCrystal_I2C/NOTICE.txt` |
+| `SoftwareSerial` | LGPL-2.1-or-later | `SoftwareSerial/LICENSE.txt` |
+| `Stepper` | LGPL-2.1-or-later | `Stepper/LICENSE.txt` |
+
+These libraries are **not** compiled into the JavaScript bundle. They are
+copied into the compiler's virtual filesystem and are compiled to AVR
+machine code in the browser at the moment the user presses **Run**, so the
+licences of the resulting firmware are the user's concern, exactly as on a
+real Arduino. The library sources are shipped unmodified except for the
+one-line `IRremote` patch documented in the vendor README; the MIT-licensed
+application code in `src/` remains a separate work and is not relicensed by
+being combined with these libraries.

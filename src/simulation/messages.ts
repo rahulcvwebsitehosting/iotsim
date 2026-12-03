@@ -29,6 +29,14 @@ export interface LcdVisual {
   cursorX: number;
   cursorY: number;
   backlight: boolean;
+  /** The cursor underline is shown. */
+  cursorVisible: boolean;
+  /** The cursor blinks. */
+  blinkVisible: boolean;
+  /** Raw character codes of the visible window, row by row. */
+  characters: number[];
+  /** Custom glyphs (CGRAM 0-7), eight rows of five pixels each. */
+  glyphs: number[][];
 }
 
 export interface PixelVisual {
@@ -100,11 +108,18 @@ export interface SimKeypadMessage {
   pressed: boolean;
 }
 
+export interface SimJoystickMessage {
+  type: 'joystick';
+  partId: string;
+  pressed: boolean;
+}
+
 export type SimCommand =
   | SimInitMessage
   | SimButtonMessage
   | SimPartMessage
-  | SimKeypadMessage;
+  | SimKeypadMessage
+  | SimJoystickMessage;
 
 export type SimEvent =
   | { type: 'state'; state: SimState }

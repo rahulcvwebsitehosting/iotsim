@@ -22,13 +22,14 @@ import { UNO_GPIO, type AvrPortName } from '../board/uno';
 import { buildNets, getNet, type Netlist } from '../model/nets';
 import type { PropertyValue } from '../model/types';
 import type {
-  LcdVisual,
   PixelVisual,
   SimCommand,
   SimConfig,
   SimState,
 } from './messages';
 import { EMPTY_SIM_STATE } from './messages';
+import { LcdController } from './lcd';
+import { DutyCounter } from './pwm';
 
 type WorkerScope = {
   postMessage: (message: unknown) => void;
@@ -37,9 +38,19 @@ type WorkerScope = {
 
 const scope = self as unknown as WorkerScope;
 
-const CYCLES_PER_TICK = 256_000; // ~16 ms of simulated time at 16 MHz
+/** One animation frame of simulated time: 16 ms at 16 MHz. */
+const CYCLES_PER_TICK = 256_000;
+/** PWM outputs are sampled every 2 000 cycles (~8 kHz) for a stable duty. */
+const SAMPLE_INTERVAL_CYCLES = 2_000;
+/** Safety net: an instruction always costs at least one cycle. */
+const MAX_INSTRUCTIONS_PER_TICK = CYCLES_PER_TICK * 4;
 const CPU_HZ = 16_000_000;
 const FLASH_WORDS = 0x8000;
+/** NeoPixel reset / latch time in cycles (50 us at 16 MHz). */
+const NEOPIXEL_RESET_CYCLES = 800;
+/** HD44780 timing constants. */
+const LCD_SERVO_MIN_US = 544;
+const LCD_SERVO_MAX_US = 2400;
 
 const portConfigs = { B: portBConfig, C: portCConfig, D: portDConfig };
 
@@ -53,11 +64,20 @@ let netlist: Netlist | null = null;
 let groundNet: number | undefined;
 let powerNets = new Set<number>();
 let serialBuffer = '';
+let serialBytes: number[] = [];
 let lastStateText = '';
 let pressedButtons = new Set<string>();
 let pressedKeys = new Set<string>();
+let joystickButtons = new Set<string>();
 let partProperties = new Map<string, Record<string, PropertyValue>>();
+/** Signals produced by rails and sensors, without any MCU pin contribution. */
+let staticSignals = new Map<number, NetSignal>();
+/** Full picture: static signals + MCU pin states + resistor pulls. */
 let netSignals = new Map<number, NetSignal>();
+/** net id -> Uno GPIO pins sitting on that net. */
+let boardPinsByNet = new Map<number, string[]>();
+/** `port+bit` -> Uno pin name. */
+let boardPinByPortBit = new Map<string, string>();
 let lastInputs = new Map<string, boolean>();
 let lastLedBrightness = new Map<string, number>();
 let servoAngles = new Map<string, number>();
@@ -70,14 +90,23 @@ let edgeWatches: EdgeWatch[] = [];
 let externalDrivenPins = new Set<string>();
 let dhtStates = new Map<string, DhtState>();
 let ultrasonicBusy = new Set<string>();
-let outputPins = new Map<string, string>();
-let outputHigh = new Map<string, number>();
-let outputSamples = 0;
+/** LED drive pins, so PWM brightness can be derived from the sampled duty. */
+let ledDrives = new Map<string, LedDrive>();
+/** Every pin whose high/low level is sampled for duty-cycle measurement. */
+let sampledPins = new Set<string>();
+/** Duty-cycle meter for the sampled pins. */
+const dutyCounter = new DutyCounter();
+let lastSampleCycle = 0;
 
 interface NetSignal {
   low: boolean;
   high: boolean;
   voltage: number | null;
+}
+
+interface LedDrive {
+  anodePin?: string;
+  cathodePin?: string;
 }
 
 interface EdgeWatch {
@@ -87,6 +116,7 @@ interface EdgeWatch {
   last: boolean;
   rise: number;
   lastFall: number;
+  lastRise: number;
   bits: number[];
 }
 
@@ -154,6 +184,16 @@ function voltageOf(net: number | undefined): number | null {
   return signal.voltage;
 }
 
+function isNetLow(net: number | undefined): boolean {
+  const signal = signalFor(net);
+  return Boolean(signal && signal.low && !signal.high);
+}
+
+function isNetHigh(net: number | undefined): boolean {
+  const signal = signalFor(net);
+  return Boolean(signal && signal.high && !signal.low);
+}
+
 function boardPinForNet(net: number | undefined): string | undefined {
   if (net === undefined || !netlist || !config) return undefined;
   for (const endpoint of netlist.endpoints.get(net) ?? []) {
@@ -168,6 +208,24 @@ function readBoardPin(pin: string): boolean {
   if (!mapping) return false;
   const state = ports[mapping.port].pinState(mapping.bit);
   return state === PinState.High || state === PinState.InputPullUp;
+}
+
+/**
+ * The level actually presented to the sketch, i.e. the value the PIN register
+ * would report. For output pins this is the driven level; for input pins it is
+ * whatever the outside world (a sensor, a wire, a pull-up) has applied.
+ */
+function readPinLevel(pin: string): boolean {
+  if (!cpu || !ports) return false;
+  const mapping = UNO_GPIO[pin];
+  if (!mapping) return false;
+  const config_ = portConfigs[mapping.port];
+  const ddr = cpu.data[config_.DDR];
+  if (ddr & (1 << mapping.bit)) {
+    const state = ports[mapping.port].pinState(mapping.bit);
+    return state === PinState.High;
+  }
+  return (cpu.data[config_.PIN] & (1 << mapping.bit)) !== 0;
 }
 
 // The DHT data line is an open-drain bus with a pull-up: an input pin with no
@@ -201,7 +259,12 @@ function releaseSensorPin(pin: string | undefined): void {
   externalPin(pin, true);
 }
 
-function computeNetSignals(): Map<number, NetSignal> {
+/**
+ * Signals contributed by the board rails and by the sensors on the bench.
+ * These only change when the wiring or a part property changes, so they can be
+ * cached while the CPU is running.
+ */
+function computeStaticSignals(): Map<number, NetSignal> {
   const signals = new Map<number, NetSignal>();
   const ensure = (net: number | undefined): NetSignal => {
     if (net === undefined) return { low: false, high: false, voltage: null };
@@ -216,17 +279,7 @@ function computeNetSignals(): Map<number, NetSignal> {
   if (groundNet !== undefined) ensure(groundNet).low = true;
   for (const net of powerNets) ensure(net).high = true;
 
-  if (ports && netlist && config) {
-    for (const [pin, mapping] of Object.entries(UNO_GPIO)) {
-      const net = getNet(netlist, config.boardId, pin);
-      if (net === undefined) continue;
-      const state = ports[mapping.port].pinState(mapping.bit);
-      if (state === PinState.High) ensure(net).high = true;
-      else if (state === PinState.Low) ensure(net).low = true;
-    }
-  }
-
-  if (config) {
+  if (config && netlist) {
     for (const part of config.parts) {
       const definition = PART_DEFS[part.type];
       if (!definition) continue;
@@ -236,12 +289,12 @@ function computeNetSignals(): Map<number, NetSignal> {
       if (sim.kind === 'analog-sensor') {
         const level = clamp(Number(props.level ?? 50), 0, 100) / 100;
         const voltage = level * 5;
-        const outNet = getNet(netlist!, part.id, sim.outPin);
+        const outNet = getNet(netlist, part.id, sim.outPin);
         ensure(outNet).voltage = voltage;
         if (sim.digitalPin) {
           const active = level * 100 >= Number(props.threshold ?? 50);
           const high = sim.invertDigital ? !active : active;
-          const digitalNet = getNet(netlist!, part.id, sim.digitalPin);
+          const digitalNet = getNet(netlist, part.id, sim.digitalPin);
           if (high) ensure(digitalNet).high = true;
           else ensure(digitalNet).low = true;
         }
@@ -250,7 +303,7 @@ function computeNetSignals(): Map<number, NetSignal> {
       if (sim.kind === 'digital-sensor') {
         const active = Boolean(props.active);
         const high = sim.activeHigh ? active : !active;
-        const outNet = getNet(netlist!, part.id, sim.outPin);
+        const outNet = getNet(netlist, part.id, sim.outPin);
         if (high) ensure(outNet).high = true;
         else ensure(outNet).low = true;
       }
@@ -260,7 +313,7 @@ function computeNetSignals(): Map<number, NetSignal> {
         const period = (60 / bpm) * CPU_HZ;
         const phase = (cpu?.cycles ?? 0) % period;
         const high = phase < period * 0.12;
-        const outNet = getNet(netlist!, part.id, sim.outPin);
+        const outNet = getNet(netlist, part.id, sim.outPin);
         if (high) ensure(outNet).high = true;
         else ensure(outNet).low = true;
       }
@@ -268,14 +321,14 @@ function computeNetSignals(): Map<number, NetSignal> {
       if (sim.kind === 'pot') {
         const value = clamp(Number(props.value ?? sim.max / 2), 0, sim.max);
         const voltage = (value / sim.max) * 5;
-        ensure(getNet(netlist!, part.id, 'SIG')).voltage = voltage;
+        ensure(getNet(netlist, part.id, 'SIG')).voltage = voltage;
       }
 
       if (sim.kind === 'joystick') {
         const x = clamp(Number(props.x ?? 0), -1, 1);
         const y = clamp(Number(props.y ?? 0), -1, 1);
-        ensure(getNet(netlist!, part.id, 'HORZ')).voltage = ((x + 1) / 2) * 5;
-        ensure(getNet(netlist!, part.id, 'VERT')).voltage = ((y + 1) / 2) * 5;
+        ensure(getNet(netlist, part.id, 'HORZ')).voltage = ((x + 1) / 2) * 5;
+        ensure(getNet(netlist, part.id, 'VERT')).voltage = ((y + 1) / 2) * 5;
       }
     }
   }
@@ -283,10 +336,118 @@ function computeNetSignals(): Map<number, NetSignal> {
   return signals;
 }
 
-function computeAcquisition(signals: Map<number, NetSignal>): void {
+/** Combine the cached static signal of a net with the MCU pin states on it. */
+function mergeNetSignal(net: number): NetSignal {
+  const merged: NetSignal = { low: false, high: false, voltage: null };
+  const base = staticSignals.get(net);
+  if (base) {
+    merged.low = base.low;
+    merged.high = base.high;
+    merged.voltage = base.voltage;
+  }
+  if (ports) {
+    for (const pin of boardPinsByNet.get(net) ?? []) {
+      const mapping = UNO_GPIO[pin];
+      if (!mapping) continue;
+      const state = ports[mapping.port].pinState(mapping.bit);
+      if (state === PinState.High) merged.high = true;
+      else if (state === PinState.Low) merged.low = true;
+    }
+  }
+  return merged;
+}
+
+/**
+ * Apply the weak bias created by a resistor. A real driver always wins over a
+ * pull-up / pull-down, so the bias is only used on nets nothing else drives.
+ */
+function applyPullToSignal(net: number, signal: NetSignal): void {
+  if (!netlist) return;
+  const pull = netlist.pulls.get(net);
+  if (!pull) return;
+  if (signal.high || signal.low) return;
+  if (pull.up && pull.down) {
+    const up = pull.upOhms;
+    const down = pull.downOhms;
+    signal.voltage = up && down ? (5 * down) / (up + down) : 2.5;
+  } else if (pull.up) {
+    signal.high = true;
+  } else if (pull.down) {
+    signal.low = true;
+  }
+}
+
+function rebuildNetSignals(): void {
+  if (!netlist) return;
+  const rebuilt = new Map<number, NetSignal>();
+  for (const net of netlist.endpoints.keys()) {
+    const signal = mergeNetSignal(net);
+    applyPullToSignal(net, signal);
+    rebuilt.set(net, signal);
+  }
+  netSignals = rebuilt;
+}
+
+/** Recompute a single net, e.g. after one of its MCU pins changed state. */
+function refreshNet(net: number): void {
+  if (!netlist) return;
+  const signal = mergeNetSignal(net);
+  applyPullToSignal(net, signal);
+  netSignals.set(net, signal);
+}
+
+/**
+ * Push the level of a net onto every Uno input pin that sits on it. This is
+ * what makes a wire between two MCU pins behave like a wire instead of a
+ * one-frame-late copy.
+ */
+function applyPinInput(pin: string, net: number): void {
+  if (!cpu || !ports || !netlist || !config) return;
+  if (externalDrivenPins.has(pin)) return;
+  const mapping = UNO_GPIO[pin];
+  if (!mapping) return;
+  const portConfig = portConfigs[mapping.port];
+  const ddr = cpu.data[portConfig.DDR];
+  if (ddr & (1 << mapping.bit)) return;
+
+  const signal = netSignals.get(net);
+  let value: boolean;
+  if (net === groundNet) {
+    value = false;
+  } else if (signal?.low && !signal.high) {
+    value = false;
+  } else if (signal?.high) {
+    value = true;
+  } else if (signal?.voltage !== null && signal?.voltage !== undefined) {
+    value = signal.voltage >= 2.5;
+  } else {
+    // Nothing drives the net: the internal pull-up decides, otherwise the pin
+    // floats low.
+    const port = cpu.data[portConfig.PORT];
+    value = (port & (1 << mapping.bit)) !== 0;
+  }
+
+  if (lastInputs.get(pin) === value) return;
+  lastInputs.set(pin, value);
+  ports[mapping.port].setPin(mapping.bit, value);
+}
+
+function applyInputsForNet(net: number): void {
+  for (const pin of boardPinsByNet.get(net) ?? []) {
+    applyPinInput(pin, net);
+  }
+}
+
+function applyAllInputs(): void {
+  if (!netlist) return;
+  for (const net of netlist.endpoints.keys()) {
+    applyInputsForNet(net);
+  }
+}
+
+function computeAcquisition(): void {
   if (!netlist || !config || !adc) return;
-  const channels = [0, 1, 2, 3, 4, 5];
-  for (const channel of channels) {
+  for (let channel = 0; channel < 6; channel++) {
     const net = getNet(netlist, config.boardId, `A${channel}`);
     const signal = signalFor(net);
     let voltage = 0;
@@ -296,29 +457,6 @@ function computeAcquisition(signals: Map<number, NetSignal>): void {
       else voltage = signal.voltage ?? 0;
     }
     adc.channelValues[channel] = voltage;
-  }
-  void signals;
-}
-
-function applyExternalInputs(signals: Map<number, NetSignal>): void {
-  if (!cpu || !ports || !netlist || !config) return;
-  for (const [pin, mapping] of Object.entries(UNO_GPIO)) {
-    if (externalDrivenPins.has(pin)) continue;
-    const net = getNet(netlist, config.boardId, pin);
-    if (net === undefined) continue;
-    const ddr = cpu.data[portConfigs[mapping.port].DDR];
-    if ((ddr & (1 << mapping.bit)) !== 0) continue;
-
-    const signal = signals.get(net);
-    let value = true;
-    if (net === groundNet) value = false;
-    else if (signal?.low && !signal.high) value = false;
-    else if (signal?.high) value = true;
-    else if (signal?.voltage !== null && signal?.voltage !== undefined) value = signal.voltage >= 2.5;
-
-    if (lastInputs.get(pin) === value) continue;
-    lastInputs.set(pin, value);
-    ports[mapping.port].setPin(mapping.bit, value);
   }
 }
 
@@ -339,13 +477,15 @@ function addWatch(partId: string, kind: EdgeWatch['kind'], boardPin: string | un
     last: readWatchPin(kind, boardPin),
     rise: 0,
     lastFall: 0,
+    lastRise: 0,
     bits: [],
   });
 }
 
 function rebuildWatches(): void {
   clearWatches();
-  outputPins = new Map();
+  ledDrives = new Map();
+  sampledPins = new Set();
   if (!config || !netlist) return;
   for (const part of config.parts) {
     const definition = PART_DEFS[part.type];
@@ -357,10 +497,11 @@ function rebuildWatches(): void {
     }
 
     if (sim.kind === 'led') {
-      const pin =
-        boardPinForNet(getNet(netlist, part.id, 'A')) ??
-        boardPinForNet(getNet(netlist, part.id, 'C'));
-      if (pin) outputPins.set(part.id, pin);
+      const anodePin = boardPinForNet(getNet(netlist, part.id, 'A'));
+      const cathodePin = boardPinForNet(getNet(netlist, part.id, 'C'));
+      ledDrives.set(part.id, { anodePin, cathodePin });
+      if (anodePin) sampledPins.add(anodePin);
+      if (cathodePin) sampledPins.add(cathodePin);
     }
 
     if (sim.kind === 'buzzer') {
@@ -381,7 +522,7 @@ function rebuildWatches(): void {
 
     if (sim.kind === 'lcd') {
       const controller = lcdControllers.get(part.id) ?? new LcdController(sim.cols, sim.rows);
-      controller.attach(netlist, part.id);
+      controller.attach(netlist, part.id, config.boardId, readPinLevel);
       lcdControllers.set(part.id, controller);
       addWatch(part.id, 'lcd', controller.boardPin('E'));
     }
@@ -394,6 +535,42 @@ function rebuildWatches(): void {
       addWatch(part.id, 'sr04', boardPinForNet(getNet(netlist, part.id, 'TRIG')));
     }
   }
+}
+
+function rebuildNetIndex(): void {
+  boardPinsByNet = new Map();
+  boardPinByPortBit = new Map();
+  if (!netlist || !config) return;
+  for (const [pin, mapping] of Object.entries(UNO_GPIO)) {
+    boardPinByPortBit.set(`${mapping.port}${mapping.bit}`, pin);
+    const net = getNet(netlist, config.boardId, pin);
+    if (net === undefined) continue;
+    const list = boardPinsByNet.get(net);
+    if (list) list.push(pin);
+    else boardPinsByNet.set(net, [pin]);
+  }
+}
+
+/**
+ * A relay's changeover contacts follow the coil, so the netlist has to be
+ * rebuilt whenever the coil is energised or released.
+ */
+function updateRelayStates(): boolean {
+  if (!config || !netlist) return false;
+  let changed = false;
+  for (const part of config.parts) {
+    if (PART_DEFS[part.type]?.sim.kind !== 'relay') continue;
+    const coil1 = voltageOf(getNet(netlist, part.id, 'COIL1'));
+    const coil2 = voltageOf(getNet(netlist, part.id, 'COIL2'));
+    const energized =
+      (coil1 !== null && coil1 > 2) && (coil2 === null || coil2 < 1.2);
+    const previous = relayStates.get(part.id) ?? false;
+    if (previous !== energized) {
+      relayStates.set(part.id, energized);
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 function recomputeNets(): void {
@@ -409,6 +586,10 @@ function recomputeNets(): void {
     wires: config.wires,
     pressedButtons,
     pressedKeys,
+    joystickButtons,
+    energizedRelays: new Set(
+      [...relayStates.entries()].filter(([, on]) => on).map(([id]) => id),
+    ),
   });
   groundNet = getNet(netlist, config.boardId, 'GND.1');
   powerNets = new Set(
@@ -417,10 +598,12 @@ function recomputeNets(): void {
       .filter((net): net is number => net !== undefined),
   );
   lastInputs = new Map();
+  rebuildNetIndex();
   rebuildWatches();
-  netSignals = computeNetSignals();
-  applyExternalInputs(netSignals);
-  computeAcquisition(netSignals);
+  staticSignals = computeStaticSignals();
+  rebuildNetSignals();
+  applyAllInputs();
+  computeAcquisition();
 }
 
 function scanEdges(): void {
@@ -451,10 +634,11 @@ function onWatchRise(watch: EdgeWatch): void {
   }
 
   if (watch.kind === 'neopixel') {
-    const state = neopixelPixels.get(watch.partId);
-    if (state) {
-      if (watch.lastFall > 0 && cpu.cycles - watch.lastFall > 800) watch.bits = [];
+    // A low period longer than 50 us is the reset / latch code.
+    if (watch.lastRise > 0 && cpu.cycles - watch.lastRise > NEOPIXEL_RESET_CYCLES) {
+      watch.bits = [];
     }
+    watch.lastRise = cpu.cycles;
   }
 
   if (watch.kind === 'dht') {
@@ -476,7 +660,11 @@ function onWatchFall(watch: EdgeWatch): void {
     const pulse = cpu.cycles - watch.rise;
     if (pulse > 100 && pulse < CPU_HZ / 10) {
       const micros = pulse / 16;
-      const angle = clamp(((micros - 500) / 2000) * 180, 0, 180);
+      const angle = clamp(
+        ((micros - LCD_SERVO_MIN_US) / (LCD_SERVO_MAX_US - LCD_SERVO_MIN_US)) * 180,
+        0,
+        180,
+      );
       servoAngles.set(watch.partId, angle);
     }
   }
@@ -489,7 +677,6 @@ function onWatchFall(watch: EdgeWatch): void {
 
   if (watch.kind === 'neopixel') {
     const high = cpu.cycles - watch.rise;
-    if (watch.lastFall > 0 && cpu.cycles - watch.lastFall > 800) watch.bits = [];
     watch.bits.push(high > 9 ? 1 : 0);
     if (watch.bits.length >= 24) {
       const bits = watch.bits.splice(0, 24);
@@ -536,7 +723,8 @@ function beginDhtResponse(watch: EdgeWatch): void {
 
   const temperature = numberProperty(watch.partId, 'temperature', 24);
   const humidity = numberProperty(watch.partId, 'humidity', 55);
-  const humidityRaw = clamp(Math.round(humidity * 10), 0, 999);
+  // DHT22 payload: 10-bit humidity, 10-bit temperature, 8-bit checksum.
+  const humidityRaw = clamp(Math.round(humidity * 10), 0, 1000);
   const tempRaw = clamp(Math.round(Math.abs(temperature) * 10), 0, 999);
   const tempValue = temperature < 0 ? (0x8000 | tempRaw) : tempRaw;
   const bytes = [
@@ -618,158 +806,6 @@ function startUltrasonic(watch: EdgeWatch): void {
   }, Math.round(CPU_HZ * 0.00002));
 }
 
-class LcdController {
-  readonly cols: number;
-  readonly rows: number;
-  private fourBit = true;
-  private highNibble = 0;
-  private haveHigh = false;
-  private address = 0;
-  private entryIncrement = true;
-  private displayOn = true;
-  private cursorOn = false;
-  private blinkOn = false;
-  private readonly ddram = new Uint8Array(128).fill(0x20);
-  private pins = new Map<string, string | undefined>();
-
-  constructor(cols: number, rows: number) {
-    this.cols = cols;
-    this.rows = rows;
-  }
-
-  attach(netlist: Netlist, partId: string): void {
-    this.pins.clear();
-    for (const pin of ['RS', 'RW', 'E', 'D0', 'D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7']) {
-      const net = getNet(netlist, partId, pin);
-      this.pins.set(pin, boardPinForNet(net));
-    }
-    this.fourBit = !['D0', 'D1', 'D2', 'D3'].every((pin) => Boolean(this.pins.get(pin)));
-  }
-
-  boardPin(pin: string): string | undefined {
-    return this.pins.get(pin);
-  }
-
-  private read(pin: string): boolean {
-    const boardPin = this.pins.get(pin);
-    return boardPin ? readBoardPin(boardPin) : false;
-  }
-
-  private readNibble(): number {
-    let value = 0;
-    for (let bit = 0; bit < 4; bit++) {
-      if (this.read(`D${bit + 4}`)) value |= 1 << bit;
-    }
-    return value;
-  }
-
-  private readByte(): number {
-    let value = 0;
-    for (let bit = 0; bit < 8; bit++) {
-      if (this.read(`D${bit}`)) value |= 1 << bit;
-    }
-    return value;
-  }
-
-  onEnableFalling(): void {
-    if (this.read('RW')) return;
-    const rs = this.read('RS');
-    if (this.fourBit) {
-      const nibble = this.readNibble();
-      if (!this.haveHigh) {
-        this.highNibble = nibble;
-        this.haveHigh = true;
-        return;
-      }
-      this.haveHigh = false;
-      this.process((this.highNibble << 4) | nibble, rs);
-    } else {
-      this.process(this.readByte(), rs);
-    }
-  }
-
-  private process(byte: number, rs: boolean): void {
-    if (rs) {
-      this.writeData(byte);
-      return;
-    }
-    if (byte & 0x80) {
-      this.address = byte & 0x7f;
-    } else if (byte & 0x40) {
-      // CGRAM address; custom glyphs are ignored.
-    } else if (byte & 0x20) {
-      this.fourBit = (byte & 0x10) === 0;
-    } else if (byte & 0x10) {
-      const shiftRight = (byte & 0x08) !== 0;
-      if (byte & 0x04) {
-        this.address = (this.address + (shiftRight ? -1 : 1)) & 0x7f;
-      }
-    } else if (byte & 0x08) {
-      this.displayOn = (byte & 0x04) !== 0;
-      this.cursorOn = (byte & 0x02) !== 0;
-      this.blinkOn = (byte & 0x01) !== 0;
-    } else if (byte & 0x04) {
-      this.entryIncrement = (byte & 0x02) !== 0;
-    } else if (byte & 0x02) {
-      this.address = 0;
-    } else if (byte & 0x01) {
-      this.ddram.fill(0x20);
-      this.address = 0;
-      this.entryIncrement = true;
-    }
-  }
-
-  private writeData(byte: number): void {
-    if (this.address < this.ddram.length) this.ddram[this.address] = byte;
-    this.address = (this.address + (this.entryIncrement ? 1 : -1)) & 0x7f;
-  }
-
-  private get offsets(): number[] {
-    if (this.rows === 4) return [0x00, 0x40, 0x14, 0x54];
-    if (this.rows === 2) return [0x00, 0x40];
-    return [0x00];
-  }
-
-  private rowCol(): { row: number; column: number } {
-    for (let row = 0; row < this.offsets.length; row++) {
-      const offset = this.offsets[row];
-      if (this.address >= offset && this.address < offset + this.cols) {
-        return { row, column: this.address - offset };
-      }
-    }
-    return { row: 0, column: 0 };
-  }
-
-  text(): string {
-    if (!this.displayOn) return '';
-    return this.offsets
-      .slice(0, this.rows)
-      .map((offset) =>
-        Array.from(this.ddram.slice(offset, offset + this.cols))
-          .map((char) => String.fromCharCode(char))
-          .join(''),
-      )
-      .join('\n');
-  }
-
-  visual(backlight: boolean): LcdVisual {
-    const { row, column } = this.rowCol();
-    return {
-      text: this.text(),
-      cursorX: column,
-      cursorY: row,
-      backlight,
-    };
-  }
-
-  cursorVisible(): boolean {
-    return this.cursorOn;
-  }
-
-  blinkVisible(): boolean {
-    return this.blinkOn;
-  }
-}
 
 function computeState(): SimState {
   const state: SimState = {
@@ -796,18 +832,40 @@ function computeState(): SimState {
     const sim = definition.sim;
 
     if (sim.kind === 'led') {
-      const anode = voltageOf(getNet(netlist, part.id, 'A'));
-      const cathode = voltageOf(getNet(netlist, part.id, 'C'));
-      const conducting = anode !== null && cathode !== null && anode > 1.8 && cathode < 1.2;
-      const duty = outputPins.has(part.id) ? dutyOf(part.id) : conducting ? 1 : 0;
-      const target = conducting ? duty : 0;
-      const previous = lastLedBrightness.get(part.id) ?? 0;
-      const brightness = previous * 0.35 + target * 0.65;
-      const visual = Math.abs(brightness - previous) < 0.004 ? previous : brightness;
-      lastLedBrightness.set(part.id, visual);
+      const anodeNet = getNet(netlist, part.id, 'A');
+      const cathodeNet = getNet(netlist, part.id, 'C');
+      const drive = ledDrives.get(part.id);
+      let target = 0;
+      let direct = false;
+      if (drive?.anodePin) {
+        direct = true;
+        const on = dutyOfPin(drive.anodePin);
+        const off = drive.cathodePin ? dutyOfPin(drive.cathodePin) : 0;
+        const sinkReady = drive.cathodePin ? false : isNetLow(cathodeNet);
+        target = sinkReady ? on * (1 - off) : 0;
+      } else if (drive?.cathodePin) {
+        direct = true;
+        const off = dutyOfPin(drive.cathodePin);
+        const sourceReady = isNetHigh(anodeNet);
+        target = sourceReady ? 1 - off : 0;
+      } else {
+        const anode = voltageOf(anodeNet);
+        const cathode = voltageOf(cathodeNet);
+        target = anode !== null && cathode !== null && anode > 1.8 && cathode < 1.2 ? 1 : 0;
+      }
+      if (direct) {
+        // The sampled duty already is an average, so use it as-is.
+        lastLedBrightness.set(part.id, target);
+      } else {
+        const previous = lastLedBrightness.get(part.id) ?? 0;
+        const brightness = previous * 0.35 + target * 0.65;
+        const visual = Math.abs(brightness - previous) < 0.004 ? previous : brightness;
+        lastLedBrightness.set(part.id, visual);
+        target = visual;
+      }
       state.leds[part.id] = {
-        on: visual > 0.03,
-        brightness: visual < 0.02 ? 0 : Math.min(1, visual),
+        on: target > 0.03,
+        brightness: target < 0.02 ? 0 : Math.min(1, target),
       };
     }
 
@@ -858,11 +916,7 @@ function computeState(): SimState {
     }
 
     if (sim.kind === 'relay') {
-      const coil1 = voltageOf(getNet(netlist, part.id, 'COIL1'));
-      const coil2 = voltageOf(getNet(netlist, part.id, 'COIL2'));
-      const energized =
-        (coil1 !== null && coil1 > 2) && (coil2 === null || coil2 < 1.2);
-      relayStates.set(part.id, energized);
+      const energized = relayStates.get(part.id) ?? false;
       state.relays[part.id] = energized;
     }
 
@@ -942,40 +996,78 @@ function publishState(force = false): void {
   post({ type: 'state', state });
 }
 
+const serialDecoder = new TextDecoder('utf-8');
+
+function decodeSerialBytes(): void {
+  if (serialBytes.length === 0) return;
+  const chunk = new Uint8Array(serialBytes);
+  serialBytes = [];
+  serialBuffer += serialDecoder.decode(chunk, { stream: true });
+  if (serialBuffer.length > 4096) flushSerial();
+}
+
 function flushSerial(): void {
+  decodeSerialBytes();
   if (!serialBuffer) return;
   post({ type: 'serial', text: serialBuffer });
   serialBuffer = '';
 }
 
 function sampleOutputs(): void {
-  for (const [partId, pin] of outputPins) {
-    if (readBoardPin(pin)) {
-      outputHigh.set(partId, (outputHigh.get(partId) ?? 0) + 1);
-    }
-  }
-  outputSamples += 1;
+  dutyCounter.sample(sampledPins, readBoardPin);
 }
 
-function dutyOf(partId: string): number {
-  if (outputSamples === 0) return 0;
-  return (outputHigh.get(partId) ?? 0) / outputSamples;
+function dutyOfPin(pin: string): number {
+  return dutyCounter.duty(pin);
+}
+
+/**
+ * Re-evaluate the nets touched by a port write and push the new levels onto
+ * the input pins. Without this a wire between two MCU pins would only carry
+ * its value from the previous animation frame.
+ */
+function propagatePortChanges(port: AvrPortName, mask: number): void {
+  if (!netlist || !config) return;
+  for (let bit = 0; bit < 8; bit++) {
+    if ((mask & (1 << bit)) === 0) continue;
+    const pin = boardPinByPortBit.get(`${port}${bit}`);
+    if (!pin) continue;
+    const net = getNet(netlist, config.boardId, pin);
+    if (net === undefined) continue;
+    refreshNet(net);
+    applyInputsForNet(net);
+  }
 }
 
 function step(): void {
   if (!cpu) return;
   try {
-    outputHigh = new Map();
-    outputSamples = 0;
-    for (let i = 0; i < CYCLES_PER_TICK; i++) {
+    dutyCounter.reset();
+    const target = cpu.cycles + CYCLES_PER_TICK;
+    let executed = 0;
+    lastSampleCycle = cpu.cycles;
+    // Run on CPU cycles, not on instruction count: AVR instructions take one,
+    // two or more cycles, so counting instructions would run the clock fast.
+    while (cpu.cycles < target && executed < MAX_INSTRUCTIONS_PER_TICK) {
       avrInstruction(cpu);
       cpu.tick();
-      if (i > 0 && i % 16_000 === 0) sampleOutputs();
+      executed += 1;
+      if (cpu.cycles - lastSampleCycle >= SAMPLE_INTERVAL_CYCLES) {
+        lastSampleCycle = cpu.cycles;
+        sampleOutputs();
+      }
     }
     sampleOutputs();
-    netSignals = computeNetSignals();
-    applyExternalInputs(netSignals);
-    computeAcquisition(netSignals);
+
+    staticSignals = computeStaticSignals();
+    rebuildNetSignals();
+    if (updateRelayStates()) {
+      // The relay contacts moved, so the wiring has to be rebuilt.
+      recomputeNets();
+    } else {
+      applyAllInputs();
+      computeAcquisition();
+    }
     publishState();
     flushSerial();
   } catch (error) {
@@ -999,7 +1091,9 @@ function initialize(hex: string, nextConfig: SimConfig): void {
   config = nextConfig;
   pressedButtons = new Set();
   pressedKeys = new Set();
+  joystickButtons = new Set();
   serialBuffer = '';
+  serialBytes = [];
   lastStateText = '';
   partProperties = new Map(
     nextConfig.parts.map((part) => [part.id, { ...part.properties }]),
@@ -1036,19 +1130,20 @@ function initialize(hex: string, nextConfig: SimConfig): void {
   adc = new AVRADC(cpu, adcConfig);
   usart = new AVRUSART(cpu, usart0Config, 16e6);
   usart.onByteTransmit = (byte: number) => {
-    serialBuffer += String.fromCharCode(byte);
-    if (serialBuffer.length > 4096) flushSerial();
+    serialBytes.push(byte);
+    if (serialBytes.length >= 256) decodeSerialBytes();
   };
 
-  for (const port of Object.values(ports)) {
-    port.addListener(() => {
+  const ddrState: Record<AvrPortName, number> = { B: 0, C: 0, D: 0 };
+  for (const [name, port] of Object.entries(ports) as [AvrPortName, AVRIOPort][]) {
+    port.addListener((newValue: number, prevValue: number) => {
       scanEdges();
-      // A scanned keypad changes the matrix within a single host loop pass, so
-      // propagate row drives to the column inputs before the next read.
-      if (pressedKeys.size > 0) {
-        netSignals = computeNetSignals();
-        applyExternalInputs(netSignals);
-      }
+      const ddr = cpu ? cpu.data[portConfigs[name].DDR] : 0;
+      const ddrChanged = ddr !== ddrState[name];
+      ddrState[name] = ddr;
+      let mask = (newValue ^ prevValue) & 0xff;
+      if (ddrChanged) mask |= 0xff;
+      if (mask) propagatePortChanges(name, mask);
     });
   }
 
@@ -1074,6 +1169,13 @@ scope.onmessage = (event) => {
     const key = `${message.partId}:R${message.row + 1}:C${message.column + 1}`;
     if (message.pressed) pressedKeys.add(key);
     else pressedKeys.delete(key);
+    recomputeNets();
+    publishState(true);
+    return;
+  }
+  if (message.type === 'joystick') {
+    if (message.pressed) joystickButtons.add(message.partId);
+    else joystickButtons.delete(message.partId);
     recomputeNets();
     publishState(true);
     return;

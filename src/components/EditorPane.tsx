@@ -1,6 +1,12 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { CompileDiagnostic } from '../compiler/diagnostics';
-import { monaco } from '../monaco';
+import {
+  IOTSIM_DARK_THEME,
+  loadMonaco,
+  type IMarkerData,
+  type IStandaloneCodeEditor,
+  type MonacoApi,
+} from '../monaco';
 import type { SimStatus } from './layout';
 
 interface EditorPaneProps {
@@ -11,7 +17,7 @@ interface EditorPaneProps {
   onChange: (value: string) => void;
 }
 
-function toMarker(diagnostic: CompileDiagnostic): monaco.editor.IMarkerData {
+function toMarker(monaco: MonacoApi, diagnostic: CompileDiagnostic): IMarkerData {
   const severity =
     diagnostic.severity === 'error'
       ? monaco.MarkerSeverity.Error
@@ -28,6 +34,25 @@ function toMarker(diagnostic: CompileDiagnostic): monaco.editor.IMarkerData {
   };
 }
 
+/**
+ * Inline styles for the placeholder shown while the editor chunk downloads.
+ * The editor host has no stylesheet hook for this state, so the colours mirror
+ * the `iotsim-dark` theme instead of adding new CSS.
+ */
+const placeholderStyle: CSSProperties = {
+  position: 'absolute',
+  inset: 0,
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  background: '#211f1a',
+  color: '#7f7461',
+  fontFamily: 'var(--font-mono)',
+  fontSize: '10px',
+  letterSpacing: '0.08em',
+  userSelect: 'none',
+};
+
 export function EditorPane({
   sketch,
   diagnostics,
@@ -36,17 +61,41 @@ export function EditorPane({
   onChange,
 }: EditorPaneProps) {
   const hostRef = useRef<HTMLDivElement>(null);
-  const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const editorRef = useRef<IStandaloneCodeEditor | null>(null);
+  const monacoRef = useRef<MonacoApi | null>(null);
   const onChangeRef = useRef(onChange);
+  const sketchRef = useRef(sketch);
+  /** Last value handed to `onChange`; guards against pointless round-trips. */
+  const lastReportedRef = useRef<string | null>(null);
+  const [monacoApi, setMonacoApi] = useState<MonacoApi | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+
   onChangeRef.current = onChange;
+  sketchRef.current = sketch;
 
   useEffect(() => {
+    let cancelled = false;
+    loadMonaco()
+      .then((api) => {
+        if (!cancelled) setMonacoApi(api);
+      })
+      .catch((error: unknown) => {
+        console.error('Failed to load the code editor', error);
+        if (!cancelled) setLoadFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!monacoApi) return;
     const host = hostRef.current;
     if (!host) return;
-    const editor = monaco.editor.create(host, {
-      value: sketch,
+    const editor = monacoApi.editor.create(host, {
+      value: sketchRef.current,
       language: 'cpp',
-      theme: 'iotsim-dark',
+      theme: IOTSIM_DARK_THEME,
       automaticLayout: true,
       minimap: { enabled: false },
       fontSize: 13,
@@ -60,31 +109,43 @@ export function EditorPane({
       wordWrap: 'off',
     });
     editorRef.current = editor;
+    monacoRef.current = monacoApi;
+    lastReportedRef.current = sketchRef.current;
+
     const subscription = editor.onDidChangeModelContent(() => {
-      onChangeRef.current(editor.getValue());
+      const value = editor.getValue();
+      if (value === lastReportedRef.current) return;
+      lastReportedRef.current = value;
+      onChangeRef.current(value);
     });
+
     return () => {
       subscription.dispose();
       editor.dispose();
       editorRef.current = null;
+      monacoRef.current = null;
     };
-    // The editor is created once; subsequent sketch changes are applied below.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [monacoApi]);
 
   useEffect(() => {
     const editor = editorRef.current;
-    if (editor && editor.getValue() !== sketch) editor.setValue(sketch);
-  }, [sketch]);
+    if (!editor) return;
+    if (editor.getValue() === sketch) return;
+    // Programmatic updates (examples, restored projects) are not user edits.
+    lastReportedRef.current = sketch;
+    editor.setValue(sketch);
+  }, [sketch, monacoApi]);
 
   useEffect(() => {
-    const model = editorRef.current?.getModel();
-    if (!model) return;
+    const editor = editorRef.current;
+    const monaco = monacoRef.current;
+    const model = editor?.getModel();
+    if (!editor || !monaco || !model) return;
     const markers = diagnostics
       .filter((diagnostic) => diagnostic.file === 'sketch.ino')
-      .map(toMarker);
+      .map((diagnostic) => toMarker(monaco, diagnostic));
     monaco.editor.setModelMarkers(model, 'iotsim', markers);
-  }, [diagnostics]);
+  }, [diagnostics, monacoApi]);
 
   const focusDiagnostic = (diagnostic: CompileDiagnostic) => {
     const editor = editorRef.current;
@@ -105,7 +166,23 @@ export function EditorPane({
         <span className="editor-badge">C++</span>
         <span className="editor-note">compiled locally · no server</span>
       </div>
-      <div className="editor-host" ref={hostRef} data-testid="editor-host" />
+      <div
+        className="editor-host"
+        ref={hostRef}
+        data-testid="editor-host"
+        style={{ position: 'relative' }}
+      >
+        {!monacoApi && !loadFailed && (
+          <div style={placeholderStyle} data-testid="editor-loading">
+            Loading editor…
+          </div>
+        )}
+        {loadFailed && (
+          <div style={placeholderStyle} data-testid="editor-error">
+            Editor failed to load.
+          </div>
+        )}
+      </div>
       <div className="diagnostics" data-testid="diagnostics" data-status={status}>
         {diagnostics.length > 0 ? (
           <ul className="diagnostic-list">

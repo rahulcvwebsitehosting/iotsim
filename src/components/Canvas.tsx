@@ -19,6 +19,7 @@ interface CanvasProps {
   onAddWire: (from: { part: string; pin: string }, to: { part: string; pin: string }) => void;
   onButton: (id: string, pressed: boolean) => void;
   onKey: (id: string, row: number, column: number, pressed: boolean) => void;
+  onJoystick: (id: string, pressed: boolean) => void;
   onProperty: (id: string, key: string, value: PropertyValue) => void;
   onPoke: (id: string) => void;
 }
@@ -61,6 +62,7 @@ export function Canvas({
   onAddWire,
   onButton,
   onKey,
+  onJoystick,
   onProperty,
   onPoke,
 }: CanvasProps) {
@@ -68,6 +70,18 @@ export function Canvas({
   const [pinCache, setPinCache] = useState<Record<string, PinInfo[]>>({});
   const [pending, setPending] = useState<{ part: string; pin: string } | null>(null);
   const [pointer, setPointer] = useState<{ x: number; y: number } | null>(null);
+
+  // A half-drawn wire must not survive the part it started on.
+  useEffect(() => {
+    if (!pending) return;
+    const exists =
+      pending.part === project.board.id ||
+      project.parts.some((part) => part.id === pending.part);
+    if (!exists) {
+      setPending(null);
+      setPointer(null);
+    }
+  }, [pending, project.board.id, project.parts]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -220,6 +234,7 @@ export function Canvas({
             onPins={onPins}
             onButton={onButton}
             onKey={onKey}
+            onJoystick={onJoystick}
             onProperty={onProperty}
             onPoke={onPoke}
           />

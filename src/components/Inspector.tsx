@@ -2,11 +2,13 @@ import type { Project, PropertyValue } from '../model/types';
 import type { Selection } from '../model/selection';
 import type { SimState } from '../simulation/messages';
 import { PART_DEFS, type PropertyDef } from '../model/parts';
+import type { WiringIssue } from '../model/wiring';
 
 interface InspectorProps {
   project: Project;
   selection: Selection;
   simState: SimState;
+  issues: WiringIssue[];
   onUpdatePart: (id: string, key: string, value: PropertyValue) => void;
   onDeletePart: (id: string) => void;
   onDeleteWire: (id: string) => void;
@@ -150,10 +152,29 @@ function LiveReadout({ id, simState }: { id: string; simState: SimState }) {
   );
 }
 
+function WiringChecks({ issues }: { issues: WiringIssue[] }) {
+  if (issues.length === 0) return null;
+  return (
+    <div className="wiring-checks" data-testid="wiring-checks">
+      <div className="wiring-checks-title">Wiring checks</div>
+      <ul>
+        {issues.slice(0, 6).map((issue) => (
+          <li key={issue.id} data-severity={issue.severity}>
+            <span className="wiring-dot" aria-hidden="true" />
+            <span>{issue.message}</span>
+          </li>
+        ))}
+      </ul>
+      {issues.length > 6 && <small>+{issues.length - 6} more</small>}
+    </div>
+  );
+}
+
 export function Inspector({
   project,
   selection,
   simState,
+  issues,
   onUpdatePart,
   onDeletePart,
   onDeleteWire,
@@ -186,6 +207,7 @@ export function Inspector({
             <dd>ATmega328P</dd>
           </div>
         </dl>
+        <WiringChecks issues={issues} />
         <div className="bench-note">
           <span className="bench-note-stamp">LOCAL</span>
           <p>
@@ -299,6 +321,8 @@ export function Inspector({
       )}
 
       <LiveReadout id={part.id} simState={simState} />
+
+      <WiringChecks issues={issues.filter((issue) => issue.partId === part.id)} />
 
       {def.note && <p className="inspector-note">{def.note}</p>}
 
