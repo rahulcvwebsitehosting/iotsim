@@ -1,13 +1,15 @@
 import { EXAMPLES } from '../model/examples';
-import type { SimStatus } from './layout';
+import type { AppView, SimStatus } from './layout';
 
 interface ToolbarProps {
+  view: AppView;
   name: string;
   status: SimStatus;
   flash: { bytes: number; fits: boolean } | null;
   d13: boolean;
   canReset: boolean;
   compileSeconds?: number;
+  onView: (view: AppView) => void;
   onNameChange: (name: string) => void;
   onRun: () => void;
   onStop: () => void;
@@ -16,6 +18,12 @@ interface ToolbarProps {
   onExport: () => void;
   onImport: () => void;
 }
+
+const VIEWS: readonly { id: AppView; label: string; testid: string }[] = [
+  { id: 'bench', label: 'Bench', testid: 'nav-bench' },
+  { id: 'parts', label: 'All parts', testid: 'nav-parts' },
+  { id: 'samples', label: 'Samples', testid: 'nav-samples' },
+];
 
 const STATUS_LABEL: Record<SimStatus, string> = {
   idle: 'Ready',
@@ -57,12 +65,14 @@ function IconReset() {
 }
 
 export function Toolbar({
+  view,
   name,
   status,
   flash,
   d13,
   canReset,
   compileSeconds = 0,
+  onView,
   onNameChange,
   onRun,
   onStop,
@@ -85,108 +95,132 @@ export function Toolbar({
         </span>
       </div>
 
-      <div className="project-block">
-        <label htmlFor="project-name">Project</label>
-        <input
-          id="project-name"
-          className="project-name"
-          value={name}
-          maxLength={80}
-          aria-label="Project name"
-          onChange={(event) => onNameChange(event.target.value)}
-        />
+      <div className="toolbar-nav" role="tablist" aria-label="Screens">
+        {VIEWS.map((entry) => (
+          <button
+            key={entry.id}
+            type="button"
+            role="tab"
+            aria-selected={view === entry.id}
+            data-testid={entry.testid}
+            className={view === entry.id ? 'seg-button active' : 'seg-button'}
+            onClick={() => onView(entry.id)}
+          >
+            {entry.label}
+          </button>
+        ))}
       </div>
 
-      <div className="toolbar-actions">
-        <button
-          type="button"
-          className="button button-run"
-          data-testid="run-button"
-          onClick={onRun}
-          disabled={status === 'compiling'}
-          title="Compile and run (Ctrl+Enter)"
-        >
-          <IconPlay />
-          {status === 'compiling' ? 'Building' : 'Run'}
-        </button>
-        <button
-          type="button"
-          className="button"
-          data-testid="stop-button"
-          onClick={onStop}
-          disabled={status !== 'running' && status !== 'compiling'}
-          title={
-            status === 'compiling'
-              ? 'Cancel the build'
-              : 'Stop the simulation'
-          }
-        >
-          <IconStop />
-          Stop
-        </button>
-        <button
-          type="button"
-          className="button button-quiet"
-          data-testid="reset-button"
-          onClick={onReset}
-          disabled={!canReset}
-          title="Restart the last build"
-        >
-          <IconReset />
-          Reset
-        </button>
-      </div>
+      {view === 'bench' && (
+        <>
+          <div className="project-block">
+            <label htmlFor="project-name">Project</label>
+            <input
+              id="project-name"
+              className="project-name"
+              value={name}
+              maxLength={80}
+              aria-label="Project name"
+              onChange={(event) => onNameChange(event.target.value)}
+            />
+          </div>
 
-      <div
-        className={`status-pill status-${status}`}
-        data-testid="sim-status"
-        data-status={status}
-        role="status"
-      >
-        <span className="status-dot" />
-        <span className="status-label">{STATUS_LABEL[status]}</span>
-        {status === 'compiling' && (
-          <span className="status-seconds" data-testid="compile-seconds">
-            {compileSeconds}s
-          </span>
-        )}
-        {status === 'compiling' && <span className="status-sweep" aria-hidden="true" />}
-      </div>
+          <div className="toolbar-actions">
+            <button
+              type="button"
+              className="button button-run"
+              data-testid="run-button"
+              onClick={onRun}
+              disabled={status === 'compiling'}
+              title="Compile and run (Ctrl+Enter)"
+            >
+              <IconPlay />
+              {status === 'compiling' ? 'Building' : 'Run'}
+            </button>
+            <button
+              type="button"
+              className="button"
+              data-testid="stop-button"
+              onClick={onStop}
+              disabled={status !== 'running' && status !== 'compiling'}
+              title={
+                status === 'compiling'
+                  ? 'Cancel the build'
+                  : 'Stop the simulation'
+              }
+            >
+              <IconStop />
+              Stop
+            </button>
+            <button
+              type="button"
+              className="button button-quiet"
+              data-testid="reset-button"
+              onClick={onReset}
+              disabled={!canReset}
+              title="Restart the last build"
+            >
+              <IconReset />
+              Reset
+            </button>
+          </div>
 
-      <div className="toolbar-meta">
-        <span className="d13" data-testid="d13" data-on={d13 ? 'true' : 'false'}>
-          <span className="d13-dot" />
-          <span>D13</span>
-        </span>
-        <span className="flash" data-testid="flash-usage">
-          <span className="flash-label">flash</span>
-          {flash ? `${flash.bytes.toLocaleString()} / 32,256 B` : 'not built'}
-        </span>
-      </div>
+          <div
+            className={`status-pill status-${status}`}
+            data-testid="sim-status"
+            data-status={status}
+            role="status"
+          >
+            <span className="status-dot" />
+            <span className="status-label">{STATUS_LABEL[status]}</span>
+            {status === 'compiling' && (
+              <span className="status-seconds" data-testid="compile-seconds">
+                {compileSeconds}s
+              </span>
+            )}
+            {status === 'compiling' && <span className="status-sweep" aria-hidden="true" />}
+          </div>
+
+          <div className="toolbar-meta">
+            <span className="d13" data-testid="d13" data-on={d13 ? 'true' : 'false'}>
+              <span className="d13-dot" />
+              <span>D13</span>
+            </span>
+            <span className="flash" data-testid="flash-usage">
+              <span className="flash-label">flash</span>
+              {flash ? `${flash.bytes.toLocaleString()} / 32,256 B` : 'not built'}
+            </span>
+          </div>
+        </>
+      )}
 
       <div className="toolbar-menu">
-        <select
-          className="example-select"
-          aria-label="Load example"
-          value=""
-          data-testid="example-select"
-          onChange={(event) => {
-            if (event.target.value) onExample(event.target.value);
-          }}
-        >
-          <option value="">Starter circuits</option>
-          {EXAMPLES.map((example) => (
-            <option key={example.id} value={example.id}>
-              {example.name}
-            </option>
-          ))}
-        </select>
-        <button type="button" className="button button-quiet" onClick={onImport}>
-          Import
-        </button>
-        <button type="button" className="button button-quiet" onClick={onExport}>
-          Export
-        </button>
+        {view === 'bench' && (
+          <>
+            <select
+              className="example-select"
+              aria-label="Load example"
+              value=""
+              data-testid="example-select"
+              onChange={(event) => {
+                if (event.target.value) onExample(event.target.value);
+              }}
+            >
+              <option value="">Starter circuits</option>
+              {EXAMPLES.map((example) => (
+                <option key={example.id} value={example.id}>
+                  {example.name}
+                </option>
+              ))}
+            </select>
+            <button type="button" className="button button-quiet" onClick={onImport}>
+              Import
+            </button>
+            <button type="button" className="button button-quiet" onClick={onExport}>
+              Export
+            </button>
+          </>
+        )}
         <a
           className="button button-quiet button-icon"
           href="https://github.com/rahulcvwebsitehosting/iotsim"

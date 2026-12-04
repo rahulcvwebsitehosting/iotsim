@@ -26,6 +26,11 @@ drive the LEDs and serial monitor.
   NeoPixels, sensors, motor drivers, radios — search the parts drawer, drop them on the
   bench, and wire pin-to-pin like the real thing. A fidelity badge on every part tells you
   whether it is fully simulated or a visual model.
+- **Two browsable screens besides the bench.** *All parts* draws the entire catalogue at
+  rest — every card renders the same Wokwi element (or the same PCB face) the bench does,
+  with a detail rail for pins, inspector controls and model status. *Samples* holds
+  **213 complete projects** — one or more per part, each with the parts, the wires and a
+  sketch that really compiles and fits the Uno. Opening one drops it straight on the bench.
 
 ## Quick start
 
@@ -39,8 +44,9 @@ by the browser); later runs compile in about a second.
 
 ```bash
 npm run typecheck  # strict TypeScript, no emit
-npm test           # vitest unit tests (netlist, diagnostics)
+npm test           # vitest unit tests (netlist, diagnostics, samples)
 npm run verify:libraries  # compile one sketch per bundled Arduino library
+npm run verify:samples    # compile every one of the 213 sample sketches
 npm run build      # typecheck + production bundle into dist/
 npm run preview    # serve the production build
 ```
@@ -65,6 +71,12 @@ protocol is implemented. Each part's inspector note says exactly what is missing
 **Eight starter circuits** ship in the toolbar's *Starter circuits* menu: Blink, Button + LED,
 Knob dimmer, Servo sweep, Ultrasonic ruler, LCD welcome, Keypad reader and DHT22 climate.
 Loading one over an existing bench asks first, so a circuit is never lost by accident.
+
+**213 sample projects** live behind the *Samples* screen — at least one for every catalogue
+part, grouped by part, category and level (starter / everyday / advanced). They are ordinary
+projects, not snippets: each carries its own Uno, parts, wires and sketch. `npm run
+verify:samples` compiles all of them with the same toolchain the app uses, so a sample that
+stops fitting the Uno's 32,256-byte application area fails the check instead of the user.
 
 ## Bundled Arduino libraries
 

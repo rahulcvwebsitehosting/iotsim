@@ -61,6 +61,21 @@ AVR (Uno / ATmega328P) targets. Everything below is tracked so the scope stays e
   - The vendored `EEPROM` is IOTSim's own small implementation, because the avr-libc
     runtime in the compiler image ships no `eeprom_read_byte` / `eeprom_write_byte`.
 
+## Browsing screens
+
+- **"All parts" is a still life, not a running bench.** Every card renders the same Wokwi
+  element (or the same PCB face) the bench uses, at rest, with default properties — screens
+  are filled with a fixed test pattern so they are not blank rectangles, but nothing on that
+  page is wired, powered or simulated. Selecting a card shows pins, inspector defaults and
+  the part's model status; "Add to bench" is the only way a part leaves the page.
+- **Samples are ordinary projects, not embedded demos.** Each of the 213 samples carries its
+  own Uno, parts, wires and sketch; "Open on bench" replaces the current bench after a
+  confirmation. The sketch is verified to compile and fit the Uno's flash by
+  `npm run verify:samples`, but a sample is only simulated after you press Run on the bench.
+- **The catalogue preview cannot show live simulation state.** Sensor readings, LED PWM and
+  motor motion on the bench come from the running firmware; gallery previews stay at the
+  definition's defaults.
+
 ## Editor and workflow
 
 - **No undo/redo** on the canvas (the Monaco editor keeps its own undo).

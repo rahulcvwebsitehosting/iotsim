@@ -15,6 +15,8 @@ interface PaletteProps {
   onAdd: (type: PartType) => void;
   onSelect: (selection: Selection) => void;
   onExample: (id: string) => void;
+  onBrowseParts: () => void;
+  onBrowseSamples: () => void;
 }
 
 function matches(def: PartDefinition, query: string): boolean {
@@ -48,7 +50,7 @@ const CATEGORY_GLYPH: Record<PartCategory, string> = {
   power: 'PWR',
 };
 
-export function Palette({ onAdd, onSelect, onExample }: PaletteProps) {
+export function Palette({ onAdd, onSelect, onExample, onBrowseParts, onBrowseSamples }: PaletteProps) {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<PartCategory | 'all'>('all');
   const [examplesOpen, setExamplesOpen] = useState(false);
@@ -123,6 +125,47 @@ export function Palette({ onAdd, onSelect, onExample }: PaletteProps) {
       </div>
 
       <div className="palette-scroll">
+        <div className="palette-browse">
+          <button
+            type="button"
+            className="browse-card"
+            data-testid="view-all-parts"
+            onClick={onBrowseParts}
+          >
+            <span className="browse-stamp" aria-hidden="true">
+              ALL
+            </span>
+            <span className="palette-copy">
+              <span className="palette-name">View all parts</span>
+              <span className="palette-desc">
+                {PART_COUNT} parts drawn at rest, with pins and model status.
+              </span>
+            </span>
+            <span className="palette-arrow" aria-hidden="true">
+              &rarr;
+            </span>
+          </button>
+          <button
+            type="button"
+            className="browse-card"
+            data-testid="view-samples"
+            onClick={onBrowseSamples}
+          >
+            <span className="browse-stamp browse-stamp-alt" aria-hidden="true">
+              SKT
+            </span>
+            <span className="palette-copy">
+              <span className="palette-name">Sample projects</span>
+              <span className="palette-desc">
+                Complete benches with sketches that compile and fit.
+              </span>
+            </span>
+            <span className="palette-arrow" aria-hidden="true">
+              &rarr;
+            </span>
+          </button>
+        </div>
+
         {boardVisible && (
           <section className="palette-group">
             <h2 className="palette-group-title">On the bench</h2>

@@ -15,6 +15,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "verify:libraries": "node scripts/verify-compiler-libraries.mjs",
+    "verify:samples": "node scripts/verify-samples.mjs",
     "postinstall": "node scripts/copy-compiler-assets.mjs"
   },
   "dependencies": {

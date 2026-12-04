@@ -18,6 +18,7 @@ import {
   type PropertyValue,
 } from './model/types';
 import { EXAMPLES, blinkExample } from './model/examples';
+import type { Sample } from './model/samples';
 import type { Selection } from './model/selection';
 import { isGroundPin } from './board/uno';
 import { PART_DEFS } from './model/parts';
@@ -30,7 +31,9 @@ import { Canvas } from './components/Canvas';
 import { Inspector } from './components/Inspector';
 import { SerialMonitor } from './components/SerialMonitor';
 import { Toolbar } from './components/Toolbar';
-import type { SimStatus } from './components/layout';
+import { PartsGallery } from './components/PartsGallery';
+import { SamplesGallery } from './components/SamplesGallery';
+import type { AppView, SimStatus } from './components/layout';
 import { EditorPane } from './components/EditorPane';
 
 interface InitialProject {
@@ -130,6 +133,8 @@ export default function App() {
   const [hasBuild, setHasBuild] = useState(false);
   const [notice, setNotice] = useState<string | null>(initial.notice);
   const [backupAvailable, setBackupAvailable] = useState(initial.backupAvailable);
+  const [view, setView] = useState<AppView>('bench');
+  const [samplesPartFilter, setSamplesPartFilter] = useState<string | null>(null);
 
   const simRef = useRef<SimulationClient | null>(null);
   const lastBuildRef = useRef<{ hex: string; config: SimConfig } | null>(null);
@@ -465,6 +470,42 @@ export default function App() {
     [loadProject, project.parts.length],
   );
 
+  const handleView = useCallback((next: AppView) => {
+    // The sample filter belongs to the sketchbook, not to the bench.
+    if (next !== 'samples') setSamplesPartFilter(null);
+    setView(next);
+  }, []);
+
+  const handleSeeSamples = useCallback((partType: string) => {
+    setSamplesPartFilter(partType);
+    setView('samples');
+  }, []);
+
+  const handleAddFromGallery = useCallback(
+    (type: PartType) => {
+      const spot = nextAddSpot(project.parts);
+      handleAddPart(type, spot.x, spot.y);
+      setView('bench');
+    },
+    [handleAddPart, project.parts],
+  );
+
+  const handleLoadSample = useCallback(
+    (sample: Sample) => {
+      const next = sample.create();
+      if (
+        next.parts.length > 0 &&
+        !window.confirm(`Load "${sample.name}"? The current bench will be replaced.`)
+      ) {
+        return;
+      }
+      loadProject(next);
+      setNotice(null);
+      setView('bench');
+    },
+    [loadProject],
+  );
+
   const handleSketchChange = useCallback(
     (value: string) => {
       // The editor also reports the value back when it is filled in
@@ -562,6 +603,7 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (view !== 'bench') return;
       if (event.key !== 'Delete' && event.key !== 'Backspace') return;
       const target = event.target as HTMLElement | null;
       if (
@@ -581,12 +623,13 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selection, handleDeletePart, handleDeleteWire]);
+  }, [view, selection, handleDeletePart, handleDeleteWire]);
 
   useEffect(() => () => haltSimulation(), [haltSimulation]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (view !== 'bench') return;
       if (!(event.ctrlKey || event.metaKey) || event.key !== 'Enter') return;
       // Capture phase: the editor swallows the key otherwise.
       event.preventDefault();
@@ -595,17 +638,19 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [handleRun]);
+  }, [handleRun, view]);
 
   return (
     <div className="app" data-status={status}>
       <Toolbar
+        view={view}
         name={project.name}
         status={status}
         flash={flash}
         d13={simState.d13}
         canReset={hasBuild}
         compileSeconds={compileSeconds}
+        onView={handleView}
         onNameChange={handleNameChange}
         onRun={() => void handleRun()}
         onStop={handleStop}
@@ -629,55 +674,76 @@ export default function App() {
         </div>
       )}
 
-      <main className="workspace">
-        <div className="left-pane">
-          <Palette
-            onAdd={(type) => {
-              const spot = nextAddSpot(project.parts);
-              handleAddPart(type, spot.x, spot.y);
-            }}
-            onSelect={setSelection}
-            onExample={handleExample}
-          />
-          <Inspector
+      {view === 'bench' ? (
+        <main className="workspace">
+          <div className="left-pane">
+            <Palette
+              onAdd={(type) => {
+                const spot = nextAddSpot(project.parts);
+                handleAddPart(type, spot.x, spot.y);
+              }}
+              onSelect={setSelection}
+              onExample={handleExample}
+              onBrowseParts={() => handleView('parts')}
+              onBrowseSamples={() => handleView('samples')}
+            />
+            <Inspector
+              project={project}
+              selection={selection}
+              simState={simState}
+              issues={issues}
+              onUpdatePart={handleUpdatePart}
+              onDeletePart={handleDeletePart}
+              onDeleteWire={handleDeleteWire}
+            />
+          </div>
+
+          <Canvas
             project={project}
             selection={selection}
             simState={simState}
-            issues={issues}
-            onUpdatePart={handleUpdatePart}
+            buttonStates={buttonStates}
+            onMove={handleMove}
+            onSelect={setSelection}
             onDeletePart={handleDeletePart}
-            onDeleteWire={handleDeleteWire}
+            onAddPart={handleAddPart}
+            onAddWire={handleAddWire}
+            onButton={handleButton}
+            onKey={handleKey}
+            onJoystick={handleJoystick}
+            onProperty={handleUpdatePart}
+            onPoke={handlePoke}
           />
-        </div>
 
-        <Canvas
-          project={project}
-          selection={selection}
-          simState={simState}
-          buttonStates={buttonStates}
-          onMove={handleMove}
-          onSelect={setSelection}
-          onDeletePart={handleDeletePart}
-          onAddPart={handleAddPart}
-          onAddWire={handleAddWire}
-          onButton={handleButton}
-          onKey={handleKey}
-          onJoystick={handleJoystick}
-          onProperty={handleUpdatePart}
-          onPoke={handlePoke}
-        />
-
-        <div className="right-pane">
-          <EditorPane
-            sketch={project.sketch}
-            diagnostics={diagnostics}
-            compileMessage={compileMessage}
-            status={status}
-            onChange={handleSketchChange}
-          />
-          <SerialMonitor text={serial} onClear={() => setSerial('')} />
-        </div>
-      </main>
+          <div className="right-pane">
+            <EditorPane
+              sketch={project.sketch}
+              diagnostics={diagnostics}
+              compileMessage={compileMessage}
+              status={status}
+              onChange={handleSketchChange}
+            />
+            <SerialMonitor text={serial} onClear={() => setSerial('')} />
+          </div>
+        </main>
+      ) : (
+        <main className="page-view" data-testid={`view-${view}`}>
+          {view === 'parts' ? (
+            <PartsGallery
+              onBack={() => handleView('bench')}
+              onAddPart={handleAddFromGallery}
+              onSeeSamples={handleSeeSamples}
+            />
+          ) : (
+            <SamplesGallery
+              partFilter={samplesPartFilter}
+              onPartFilter={setSamplesPartFilter}
+              onLoad={handleLoadSample}
+              onBack={() => handleView('bench')}
+            />
+          )}
+        </main>
+      )}
 
       <footer className="app-footer">
         <span>Uno · ATmega328P · 16 MHz · firmware compiled and emulated locally</span>
